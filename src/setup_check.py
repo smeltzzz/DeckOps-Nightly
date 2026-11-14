@@ -146,6 +146,12 @@ def prefix_path(steam_root: str, key: str, client: str, game: dict) -> str | Non
 
 PREFIX_MISSING = "Its Proton prefix is missing."
 
+# Wine-Wayland bypasses Steam Input, so controller and gyro stop working under
+# GE-Proton (GloriousEggroll/proton-ge-custom#691). DeckOps never sets it.
+WAYLAND_RE = re.compile(r"(?<![\w])PROTON_ENABLE_WAYLAND=(?!0\b)\S")
+WAYLAND_WARNING = ("Its Steam launch option sets PROTON_ENABLE_WAYLAND, which stops Steam Input "
+                   "(controller and gyro) working under GE-Proton. Remove it from the launch option.")
+
 
 def prefix_problems(compat: str | None) -> list:
     """What is wrong with a prefix: missing, a symlinked system32/syswow64
@@ -244,6 +250,8 @@ def check_game(key: str, entry: dict, game: dict | None, steam_root: str,
                 for o in options:
                     if not o.strip():
                         continue
+                    if WAYLAND_RE.search(o) and WAYLAND_WARNING not in problems:
+                        problems.append(WAYLAND_WARNING)
                     if any(marker not in o for marker in markers):
                         problems.append("Its Steam launch option does not run the DeckOps client.")
                         fixable = True

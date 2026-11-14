@@ -21,10 +21,10 @@ There is no CI, pre-commit, or formatter config. Run the two checks above before
 
 ## Layout and wiring
 
-- `src/main.py` is the app entry point. It must recover interrupted updates before importing logging or Qt. `src/update_manifest.py` is deliberately standard-library-only because `launcher.sh` and `install.sh` run it with system Python before the venv exists.
+- `src/main.py` is the app entry point. It must recover interrupted updates before importing logging or Qt. `src/update_manifest.py` is deliberately standard-library-only because `launcher.sh` and `install.sh` run it with system Python before the venv exists. `install.sh` accepts Python 3.10, so keep that file 3.10-compatible even though ruff targets py311.
 - `src/ui_qt.py` owns the window and screen stack. Screens live in `ui_setup.py`, `ui_install.py`, and `ui_manage.py`; shared constants/helpers are in `ui_constants.py`.
 - UI modules import Qt through `src/qt.py`, never PyQt directly; it intentionally supports PyQt6 with a PyQt5 fallback.
-- The UI must work controller-only (D-pad arrives as arrow keys, A as Return). `ui_qt.py` installs a navigation event filter; screens opt in with `focus_target()`, `back_action()` (B/Escape), and `escape_allowed()` (False while work runs). Wrap every `QScrollArea` with `ui_constants._no_focus_scroll` (or create it with `_scroll_area`) so it can't trap the D-pad, and order rebuilt widgets with `_chain_focus`.
+- The UI must work controller-only (D-pad arrives as arrow keys, A as Return). `ui_qt.py` installs the app-wide navigation filter via `ui_constants.install_controller_nav` (idempotent; Qt tests call it too); screens opt in with `focus_target()`, `back_action()` (B/Escape), and `escape_allowed()` (False while work runs). Wrap every `QScrollArea` with `ui_constants._no_focus_scroll` (or create it with `_scroll_area`) so it can't trap the D-pad, and order rebuilt widgets with `_chain_focus`.
 - The bundled fonts lack ✓ ✗ ⚠ ← ⏳, so never put them in UI text: use `MARK_*`/`_mark()`/`_plain_marks()` from `ui_constants`. Use `screen_title()`/`LABELS` for screen names and Back/Continue labels, and the `FONT_*`/`BTN_MIN_H` size constants (Deck minimums).
 - `src/identity.py` is the Python source of truth for branch, install paths, repo URLs, and branding. `deckops_identity.sh` is the shell counterpart. Hardcoded fallbacks in `launcher.sh`, `install.sh`, and `deckops_uninstall.sh` must stay in sync. Change branch only through `BRANCH`.
 - This fork's identity points at `smeltzzz/DeckOps-Nightly`; `upstream` is `GalvarinoDev/DeckOps-Nightly`. Do not "correct" URLs to upstream.
@@ -33,7 +33,7 @@ There is no CI, pre-commit, or formatter config. Run the two checks above before
 - `VERSION` is a commit SHA used by the update check, not a semantic version; the launcher rewrites it when applying an update.
 - Runtime config and logs live in `~/DeckOps-Nightly/deckops.json` and `~/DeckOps-Nightly/logs/install.log`, not the repo.
 - Game keys are string IDs such as `cod4mp`, `iw5mp_ds`, or `t6zm`. They are duplicated across `detect_games.GAMES`, `ui_constants.ALL_GAMES`/`KEY_CLIENT`/`KEY_EXES`, `shortcut.SHORTCUTS`, and Plutonium modules; update all affected lists when changing support.
-- Use `steam_common` helpers (`atomic_write`, `backup_file`, `keep_original`) for Steam VDF edits, and record changes in the VDF ledger. Shortcut/controller changes must run while Steam is closed.
+- Use `steam_common` helpers (`atomic_write`, `backup_file`, `keep_original`) for Steam VDF edits, and record changes in the VDF ledger (`wrapper.py`, `identity.LEDGER_PATH`) so uninstall can reverse them. Shortcut/controller changes must run while Steam is closed.
 - `.gitattributes` forces LF for `.sh`, `.desktop`, and `.py`. Keep them LF even on Windows.
 
 ## Tests and data safety
@@ -43,4 +43,4 @@ There is no CI, pre-commit, or formatter config. Run the two checks above before
 - Never point tests at the real `~/DeckOps-Nightly`, real Steam `userdata`, or real game installs. Use `tempfile`, patched `cfg`, and temporary HOME/Steam roots like the existing tests.
 - `tests/test_reliability.py` is the main safety net for update, repair, and partial-failure behavior.
 - `tests/test_uninstall_safety.py` executes the Python embedded in `deckops_uninstall.sh`; keep those embedded blocks valid if editing the uninstaller.
-- `assets/LAN/DeckOps_Offline.exe` is a tracked binary built from `src/launcher_plut_win.py`. Rebuild it with the script instead of editing or replacing it by hand.
+- `assets/LAN/DeckOps_Offline.exe` is a tracked binary built from `src/launcher_plut_win.py`. Rebuild it with the script instead of editing or replacing it by hand, and rebuild it whenever its interface with `assets/LAN/launcher_offline.sh` changes, because an old exe breaks against a new script.

@@ -1840,8 +1840,10 @@ class _BaseInstallScreen(QWidget):
             self.retry_btn.setAccessibleName(self.retry_btn.text())
             self.retry_btn.setVisible(bool(incomplete))
             if self._from_setup_selection:
-                try: self.cont_btn.clicked.disconnect()
-                except Exception: pass
+                try:
+                    self.cont_btn.clicked.disconnect()
+                except (TypeError, RuntimeError):   # nothing was connected
+                    pass
                 self.cont_btn.setText(LABELS["back_to_selection"])
                 self.cont_btn.setAccessibleName(LABELS["back_to_selection"])
                 self.cont_btn.clicked.connect(lambda: go_to(self.stack, "SetupScreen"))

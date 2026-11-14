@@ -659,7 +659,8 @@ class SteamRootGeProtonTests(unittest.TestCase):
                 info = tarfile.TarInfo(f"{name}/{entry}")
                 info.size = len(contents)
                 tar.addfile(info, data)
-        with patch.object(self.ge, "_get_latest_release", return_value=(name, "fake", None, name)), \
+        with patch.object(self.ge, "_get_latest_release", return_value=(name, "fake", "sum", name)), \
+             patch.object(self.ge, "_fetch_checksum", return_value="sha512:" + "0" * 128), \
              patch.object(self.ge, "download", side_effect=lambda _url, path, **_kw: shutil.copyfile(tarpath, path)):
             self.assertEqual(self.ge.install_ge_proton(), name)
             self.assertEqual(self.ge.install_ge_proton(steam_root=str(self.override)), name)

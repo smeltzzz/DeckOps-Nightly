@@ -290,7 +290,8 @@ class GeProtonProgressTests(_TmpCase):
         with patch.object(ge_proton, "_compat_dir", return_value=str(self.root / "compat")), \
              patch.object(ge_proton, "_get_local_version", return_value=None), \
              patch.object(ge_proton, "_get_latest_release",
-                          return_value=("10-34", "https://x/t.tar.gz", None, "GE-Proton10-34")), \
+                          return_value=("10-34", "https://x/t.tar.gz", "https://x/sum", "GE-Proton10-34")), \
+             patch.object(ge_proton, "_fetch_checksum", return_value="sha512:" + "0" * 128), \
              patch.object(ge_proton, "_is_installed", return_value=False), \
              patch.object(ge_proton, "download", side_effect=fake_download), \
              patch.object(ge_proton, "_extract_atomically"):

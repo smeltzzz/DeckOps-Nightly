@@ -123,8 +123,10 @@ def stop():
                 _proc.terminate()
                 _proc.wait(timeout=5)
         except Exception:
-            try: _proc.kill()
-            except Exception: pass
+            try:
+                _proc.kill()
+            except OSError:
+                _log.debug("inhibitor kill failed", exc_info=True)
         _proc = None
         _log.info("sleep inhibit released")
     if _cookie is not None:

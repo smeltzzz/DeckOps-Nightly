@@ -65,6 +65,11 @@ MANAGED_APPIDS = [
 ]
 
 
+# Opt-in escape hatch for a GE-Proton release published without a readable
+# .sha512sum; without it such a release is refused.
+ALLOW_UNVERIFIED_ENV = "DECKOPS_ALLOW_UNVERIFIED_GE"
+
+
 # ── GitHub API ────────────────────────────────────────────────────────────────
 
 def _get_latest_release():
@@ -232,15 +237,17 @@ def install_ge_proton(on_progress=None, steam_root: str | None = None):
     with tempfile.TemporaryDirectory(prefix="deckops_ge_") as tmp:
         tarball_path = os.path.join(tmp, f"{dir_name}.tar.gz")
 
-        digest = None
-        if checksum_url:
-            # Format: "<hash>  <filename>". net.download verifies it and
-            # retries a mismatch instead of failing the install outright.
-            digest = _fetch_checksum(checksum_url)
-            if not digest:
-                _log.warning("%s checksum file unreadable, downloading unverified", dir_name)
-        else:
-            _log.warning("%s has no checksum file, downloading unverified", dir_name)
+        # Format: "<hash>  <filename>". net.download verifies it and
+        # retries a mismatch instead of failing the install outright.
+        digest = _fetch_checksum(checksum_url) if checksum_url else None
+        if not digest:
+            # Every managed game runs on this tool, so an unverified archive is
+            # refused; callers fall back to the GE-Proton already on disk.
+            why = "checksum file unreadable" if checksum_url else "no checksum file"
+            if os.environ.get(ALLOW_UNVERIFIED_ENV) != "1":
+                raise RuntimeError(f"{dir_name}: {why}, refusing to install an unverified "
+                                   f"GE-Proton (set {ALLOW_UNVERIFIED_ENV}=1 to override)")
+            _log.warning("%s %s, downloading unverified (%s=1)", dir_name, why, ALLOW_UNVERIFIED_ENV)
 
         prog(10, f"Downloading {dir_name}...")
         # Scaled into the 10..85 band: passing the caller's callback straight
@@ -313,6 +320,25 @@ def _safe_extractall(tar: tarfile.TarFile, dest: str):
     tar.extractall(dest)
 
 
+def _audit_extracted(root: str):
+    """Raise if anything extracted under root escapes it: a symlink resolving
+    outside root, or a device/FIFO/socket node. Run after system tar, which
+    does not apply _safe_extractall's checks."""
+    import stat
+    real_root = os.path.realpath(root)
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            path = os.path.join(dirpath, name)
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode):
+                target = os.path.realpath(path)
+                if target != real_root and not target.startswith(real_root + os.sep):
+                    raise RuntimeError(f"unsafe link in GE-Proton archive: "
+                                       f"{os.path.relpath(path, root)!r} -> {os.readlink(path)!r}")
+            elif not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                raise RuntimeError(f"special file in GE-Proton archive: {os.path.relpath(path, root)!r}")
+
+
 # System tar is given this long to extract the multi-GB archive (seconds)
 TAR_TIMEOUT = 1800
 
@@ -340,11 +366,15 @@ def _extract_atomically(tarball_path: str, dir_name: str,
         # multi-GB archive. Any failure falls back to the safe tarfile path.
         ok = False
         try:
-            r = subprocess.run(["tar", "-xzf", tarball_path, "-C", staging],
+            r = subprocess.run(["tar", "--no-same-owner", "-xzf", tarball_path, "-C", staging],
                                capture_output=True, text=True, timeout=TAR_TIMEOUT)
             ok = r.returncode == 0
             if not ok:
                 _log.warning("tar failed (%s): %s", r.returncode, r.stderr.strip()[-500:])
+            else:
+                # System tar skips _safe_extractall's checks: audit its output
+                # the same way before anything is renamed into compatibilitytools.d.
+                _audit_extracted(staging)
         except OSError as ex:          # tar not installed
             _log.warning("tar unavailable: %s", ex)
         except subprocess.TimeoutExpired:
