@@ -333,7 +333,8 @@ class LauncherTextTests(unittest.TestCase):
         lines = _text("launcher.sh").splitlines()
         raw = next(i for i, l in enumerate(lines) if "raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$REMOTE_SHA" in l)
         per_file = lines[raw - 1]
-        archive = next(l for l in lines if "curl -fsL" in l and "--speed-limit" in l)
+        archive_url = next(i for i, l in enumerate(lines) if "/archive/$REMOTE_SHA.zip" in l)
+        archive = " ".join(lines[archive_url - 2:archive_url + 1])
         for flag in ("--connect-timeout 15", "--speed-limit 1024", "--speed-time 30", "--max-time 1800"):
             self.assertIn(flag, per_file)
             self.assertIn(flag, archive)

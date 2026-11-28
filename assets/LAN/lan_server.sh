@@ -33,6 +33,10 @@ PR="$SR/compatibilitytools.d/$GE/proton"
 GP="$HOME/.local/share/deckops/lan_prefix"
 SP="$HOME/.local/share/deckops/launcher_prefix"
 MODE=$1 GAME=$2 NAME=$4; shift 4
+case "$MODE" in
+  t4sp|t4mp|t5sp|t5mp|t6zm|t6mp|iw5mp|iw5mp_ds) ;;
+  *) echo "Unsupported offline Plutonium mode: $MODE"; exit 1 ;;
+esac
 PORT=$1 SGAME=$2; [ $# -ge 2 ] && shift 2
 SV="$HOME/.local/share/deckops/lan/$MODE/server"
 CL="$HOME/.local/share/deckops/lan/$MODE/client"
@@ -40,19 +44,33 @@ CL="$HOME/.local/share/deckops/lan/$MODE/client"
 # registrations and shutdown decisions are serialized with the startup lock.
 OWN_UNIT=
 SESSION_FILE=
+LOCK_HELD=
 STATE_DIR="$HOME/.local/share/deckops/lan/$MODE"
 SERVER_STATE="$STATE_DIR/server.unit"
 SESSIONS="$STATE_DIR/.sessions"
 # The UDP port is shared across modes: a per-mode lock lets two different
 # games both see it free and start competing servers.
 LOCK_FILE="$HOME/.local/share/deckops/lan/server.lock"
+unsafe_server_state() {
+  [ -L "$STATE_DIR" ] || [ -L "$SESSIONS" ] || [ -L "$SERVER_STATE" ]
+}
+unsafe_server_lock() {
+  [ -L "$LOCK_FILE" ] || { [ -e "$LOCK_FILE" ] && \
+    { [ ! -f "$LOCK_FILE" ] || [ "$(stat -c %h -- "$LOCK_FILE" 2>/dev/null)" != 1 ]; }; }
+}
 cleanup_server() {
+  if unsafe_server_state; then
+    echo "Refusing redirected LAN server state during cleanup"
+    return
+  fi
   if [ -z "$SESSION_FILE" ]; then
     [ -z "$OWN_UNIT" ] || systemctl --user stop "$OWN_UNIT" 2>/dev/null
     return
   fi
-  exec 9>"$LOCK_FILE"
-  flock 9 || return
+  if [ -z "$LOCK_HELD" ]; then
+    unsafe_server_lock && { echo "Refusing redirected LAN server lock"; return; }
+    exec 9>>"$LOCK_FILE" && flock 9 || return
+  fi
   rm -f "$SESSION_FILE"
   for member in "$SESSIONS"/*; do
     [ -f "$member" ] || continue
@@ -68,25 +86,73 @@ cleanup_server() {
   exec 9>&-
 }
 
-mkdir -p "$PROJECT_ROOT/logs" "$(dirname "$LOCK_FILE")"
+mkdir -p "$PROJECT_ROOT/logs" "$(dirname "$LOCK_FILE")" || exit 1
 # Concurrent launches of the same mode must not truncate one another's log.
 exec >>"$PROJECT_ROOT/logs/lan_$MODE.log" 2>&1
 echo "$(date +%T) start $MODE $GAME${PORT:+, server on port $PORT: $*}"
+unsafe_server_state && { echo "Refusing redirected LAN server state"; exit 1; }
 [ -x "$PR" ] || { echo "Proton not found: $PR"; exit 1; }
 # Relink the offline copies so mods added and Plutonium files updated since the install
 # show up, and get the Steam Linux Runtime and the library mounts back.
 # Steam's launch environment is meant for the game, not the host Python (as in prelaunch.sh).
-IFS=$'\037' read -r SLR MOUNTS < <(timeout 60 env -u LD_PRELOAD -u LD_LIBRARY_PATH -u PYTHONHOME -u PYTHONPATH \
-  "$PROJECT_ROOT/.venv/bin/python3" "$PROJECT_ROOT/src/prelaunch.py" lan "$MODE" 2>/dev/null)
+if ! IFS=$'\037' read -r SLR MOUNTS < <(timeout 60 env -u LD_PRELOAD -u LD_LIBRARY_PATH -u PYTHONHOME -u PYTHONPATH \
+  "$PROJECT_ROOT/.venv/bin/python3" "$PROJECT_ROOT/src/prelaunch.py" lan "$MODE"); then
+  echo "Offline prelaunch gave no runtime settings; using existing offline files and host Proton"
+  SLR= MOUNTS=
+fi
 echo "runtime: ${SLR:-none, running on the host}  mounts: ${MOUNTS:-none}"
 [ -d "$CL" ] && { [ -z "$PORT" ] || [ -d "$SV" ]; } || { echo "Offline folders missing, add Offline Mode again in DeckOps"; exit 1; }
 
 export STEAM_COMPAT_CLIENT_INSTALL_PATH="$SR"
 # Steam's Stop button sends TERM: release this session's server reference.
 trap cleanup_server EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # ---
 # Server
+
+# 0: listening; 1: not listening; 2: couldn't inspect. Match the local
+# address, not the peer address or a substring of another port.
+port_listening() {
+  local sockets
+  sockets=$(ss -H -uln) || return 2
+  awk -v port=":$PORT" 'NF >= 5 && $(NF-1) ~ (port "$") { found=1 } END { exit !found }' <<<"$sockets"
+}
+
+unit_active() {
+  systemctl --user is-active --quiet "$UNIT" || {
+    echo "LAN server unit $UNIT is not active ($1); see journalctl --user -u $UNIT"
+    return 1
+  }
+}
+
+map_ready() {
+  # Validate a single datagram from the local server. A UDP socket opens
+  # before the map is loaded; any random packet is not a status response.
+  timeout 1 env -u LD_PRELOAD -u LD_LIBRARY_PATH -u PYTHONHOME -u PYTHONPATH python3 - "$PORT" "$Q" <<'PY'
+import socket
+import sys
+
+port, query = sys.argv[1:]
+header = b'\xff' * 4
+response = b'statusResponse' if query == 'getstatus' else b'infoResponse'
+try:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(0.8)
+        sock.connect(('127.0.0.1', int(port)))
+        sock.send(header + query.encode('ascii'))
+        data = sock.recv(65535)
+except OSError:
+    sys.exit(1)
+first, _, body = data.partition(b'\n')
+if first.rstrip(b'\r') != header + response:
+    sys.exit(1)
+fields = body.split(b'\n', 1)[0].rstrip(b'\x00\r').split(b'\\')
+pairs = dict(zip(fields[1::2], fields[2::2]))
+sys.exit(0 if pairs.get(b'mapname', b'').strip() else 1)
+PY
+}
 
 CONNECT=()
 if [ -n "$PORT" ]; then
@@ -125,25 +191,32 @@ if [ -n "$PORT" ]; then
   fi
   # Serialize the port check and startup. Without this lock, two launchers
   # could both observe a closed port and start competing dedicated servers.
-  mkdir -p "$STATE_DIR" "$SESSIONS"
-  exec 9>"$LOCK_FILE"
-  flock 9 || { echo "could not lock server startup"; exit 1; }
-  PORT_BUSY=
-  if ss -uln | grep -q ":$PORT "; then
-    PORT_BUSY=1
-    # Never stop another mode's active server: doing so disconnects its game.
-    # A recorded unit with no live session may be a stale crash; do not assume
-    # an unrelated process listening on this port belongs to DeckOps either.
-    OURS=
-    if [ -s "$SERVER_STATE" ] && systemctl --user is-active --quiet "$(cat "$SERVER_STATE")" 2>/dev/null; then
-      OURS=1
-    fi
-    if [ -z "$OURS" ]; then
-      echo "Port $PORT is already in use by another game/server; close it before launching $MODE"
-      exit 1
-    fi
+  if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$PORT" -gt 65535 ]; then
+    echo "Invalid LAN server port: $PORT"; exit 1
   fi
-  if [ -z "$PORT_BUSY" ]; then
+  unsafe_server_state && { echo "Refusing redirected LAN server state"; exit 1; }
+  mkdir -p "$SESSIONS" || exit 1
+  unsafe_server_state && { echo "Refusing redirected LAN server state"; exit 1; }
+  unsafe_server_lock && { echo "Refusing redirected LAN server lock"; exit 1; }
+  exec 9>>"$LOCK_FILE" && flock 9 || { echo "could not lock server startup"; exit 1; }
+  LOCK_HELD=1
+  port_listening
+  listener_status=$?
+  case $listener_status in
+    0)
+      # Never join or stop another mode's server based just on the port.
+      UNIT=
+      if [ -s "$SERVER_STATE" ]; then UNIT=$(cat "$SERVER_STATE"); fi
+      if ! [[ "$UNIT" =~ ^deckops-lan-$MODE-[0-9a-f]{16}$ ]] ||
+         ! systemctl --user is-active --quiet "$UNIT" 2>/dev/null; then
+        echo "Port $PORT is already in use by another game/server; close it before launching $MODE"
+        exit 1
+      fi
+      ;;
+    1) ;;
+    *) echo "Could not inspect the LAN server UDP listener on port $PORT"; exit 1 ;;
+  esac
+  if [ "$listener_status" -eq 1 ]; then
     UNIT="deckops-lan-$MODE-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
     # systemd-run with the display passed in: a headless server stalls under Proton, and in Game Mode
     # this keeps its window out of the Steam launch so gamescope never focuses it.
@@ -154,25 +227,52 @@ if [ -n "$PORT" ]; then
       -E STEAM_COMPAT_DATA_PATH="$SP" -E STEAM_COMPAT_CLIENT_INSTALL_PATH="$SR" \
       --working-directory="$SV" \
       "$PR" run "$SV/bin/plutonium-bootstrapper-win32.exe" "$MODE" "$SGAME" -lan -dedicated +set net_port "$PORT" "$@" \
-      || { echo "server failed to start"; exit 1; }
+      || { echo "Could not start LAN server unit $UNIT; see journalctl --user -u $UNIT"; exit 1; }
     OWN_UNIT=$UNIT
-    for i in $(seq 180); do ss -uln | grep -q ":$PORT " && break; sleep 1; done
-    ss -uln | grep -q ":$PORT " || { echo "server did not listen on port $PORT"; exit 1; }
-    printf '%s\n' "$OWN_UNIT" > "$SERVER_STATE"
-    echo "$(date +%T) server listening after ${i}s"
+    listener_start=$SECONDS
+    for ((i=0; i<180; i++)); do
+      unit_active "waiting for UDP listener" || exit 1
+      port_listening
+      listener_status=$?
+      case $listener_status in
+        0) break ;;
+        1) sleep 1 ;;
+        *) echo "Could not inspect the LAN server UDP listener on port $PORT"; exit 1 ;;
+      esac
+    done
+    if [ "$listener_status" -ne 0 ]; then
+      echo "LAN server did not listen on UDP port $PORT"; exit 1
+    fi
+    printf '%s\n' "$UNIT" > "$SERVER_STATE" || { echo "Could not record LAN server unit $UNIT"; exit 1; }
+    echo "$(date +%T) server listening after $((SECONDS - listener_start))s"
   fi
-  if [ -f "$SERVER_STATE" ]; then
-    SESSION_FILE="$SESSIONS/$$-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-    : > "$SESSION_FILE"
-  fi
+  SESSION_FILE="$SESSIONS/$$-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  : > "$SESSION_FILE" || { echo "Could not register LAN server session"; exit 1; }
   flock -u 9
   exec 9>&-
-  # The port opens before the map has loaded, and WaW drops a +connect sent then (PC, 2026-10-09).
-  # A server only answers getstatus once its map is up. MW3's never answers getstatus (a fixed 60 s wait), only getinfo.
+  LOCK_HELD=
+  # WaW drops a +connect sent before the map loads. MW3 answers getinfo, not getstatus.
   Q=getstatus; [ "$MODE" = iw5mp ] && Q=getinfo
-  ready() { exec 3<>"/dev/udp/127.0.0.1/$PORT" || return 1; printf '\xff\xff\xff\xff%s' "$Q" >&3
-    timeout 1 head -c4 <&3 >/dev/null; local r=$?; exec 3<&-; return $r; }
-  for i in $(seq 60); do ready && break; done
+  MAP_READY=
+  for ((i=1; i<=60; i++)); do
+    unit_active "waiting for map readiness" || exit 1
+    if map_ready; then
+      unit_active "after map readiness probe" || exit 1
+      MAP_READY=1
+      break
+    fi
+    sleep .2
+  done
+  if [ -z "$MAP_READY" ]; then
+    unit_active "after map readiness timeout" || exit 1
+    port_listening
+    case $? in
+      0) echo "LAN server listened on UDP port $PORT, but did not report a ready map ($Q)" ;;
+      1) echo "LAN server stopped listening on UDP port $PORT before the map was ready" ;;
+      *) echo "Could not inspect the LAN server UDP listener on port $PORT" ;;
+    esac
+    exit 1
+  fi
   echo "$(date +%T) server map up after ${i} tries"
   CONNECT=(+set deckops_lan_port "$PORT" +connect "127.0.0.1:$PORT")
 fi
@@ -189,4 +289,6 @@ TOKEN=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 # Returns when the game exits; staying alive here also keeps the Steam session open
 "${RUN[@]}" "$CL/bin/plutonium-bootstrapper-win32.exe" "$MODE" "$GAME" -token "$TOKEN" -lan +name "$NAME" \
   $CLIENT_ARGS "${CONNECT[@]}"
-echo "$(date +%T) game closed${PORT:+, stopping server}"
+status=$?
+echo "$(date +%T) game closed (status $status)${PORT:+, releasing server session}"
+exit "$status"

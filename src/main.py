@@ -5,6 +5,7 @@ Recovers interrupted updates before loading the app, then hands off
 to the Qt UI.
 """
 
+from contextlib import ExitStack
 import os
 import sys
 
@@ -38,26 +39,33 @@ def _tell(message, error=True):
             continue
 
 
-# The installed desktop shortcut launches main.py directly. Recover before
-# importing logging, Qt, or anything else an interrupted update may have touched.
+# Recover before importing anything an interrupted update may have touched.
+# Take the instance lock while still holding the update lock, so shell writers
+# either run before recovery starts or see an open app. Check the instance first
+# so we never roll back modules under another app (including during a relaunch).
+_install_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 try:
-    # Inside the try: an import failure here is as much "could not open safely" as a
-    # failed recovery, and should get the dialog, not a bare traceback.
-    from update_manifest import recover_update, update_lock
-    _install_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    try:
-        with update_lock(_install_dir):
-            _rolled_back = recover_update(_install_dir)
-    except BlockingIOError:
-        raise
-    except OSError:
-        # The lock file itself can't be opened (read-only or full install dir). That
-        # only matters when an interrupted update is waiting to be restored: without a
-        # journal there is nothing to recover, and the "could not restore" dialog was
-        # wrong. recover_update only fails with a journal present, so this re-raises then.
-        if os.path.exists(os.path.join(_install_dir, ".update", "transaction.json")):
+    from update_manifest import instance_lock, recover_update, update_lock
+    with ExitStack() as _startup:
+        _can_recover = True
+        try:
+            _startup.enter_context(update_lock(_install_dir))
+        except BlockingIOError:
             raise
-        _rolled_back = False
+        except OSError:
+            # Preserve offline startup on a read-only install without a journal.
+            if os.path.lexists(os.path.join(_install_dir, ".update", "transaction.json")):
+                raise
+            _can_recover = False
+        try:
+            # Don't wait for an instance that may itself need the update lock.
+            _instance_lock = instance_lock(_install_dir, wait=0)
+        except BlockingIOError:
+            _instance_lock = None
+            _already_open = True
+        else:
+            _already_open = False
+        _rolled_back = not _already_open and _can_recover and recover_update(_install_dir)
 except Exception as ex:
     print(f"DeckOps could not open safely: {ex}", file=sys.stderr)
     _tell("Another DeckOps update is running. Wait for it to finish before opening DeckOps again."
@@ -65,24 +73,14 @@ except Exception as ex:
           "Could not restore an interrupted update. Your files were kept; please contact DeckOps support before reinstalling.")
     sys.exit(1)
 
-if _rolled_back:
-    # The current main.py was loaded before the rollback. Start it again from
-    # disk so it matches the modules we just restored.
-    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
-
-# One DeckOps at a time: two windows ran installs, Steam edits and self-updates
-# over each other. The open file holds the lock until this process ends; an
-# os.execv relaunch closes it and takes it again (instance_lock waits briefly).
-_instance_lock = None
-try:
-    from update_manifest import instance_lock
-    _instance_lock = instance_lock(_install_dir)
-except BlockingIOError:
+if _already_open:
     _tell("DeckOps is already open.", error=False)
     sys.exit(0)
-except Exception as ex:
-    # A lock that can't be taken must never keep DeckOps from opening
-    print(f"DeckOps: single-instance check skipped: {ex}", file=sys.stderr)
+
+if _rolled_back:
+    # The current main.py was loaded before rollback. The instance lock closes
+    # on exec, and the restored entry point runs the startup checks again.
+    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
 
 from log import setup_logging, get_logger
 setup_logging()

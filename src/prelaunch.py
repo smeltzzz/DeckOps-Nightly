@@ -88,11 +88,24 @@ def _lan(key, args):
     # Steam Linux Runtime and the library mounts on stdout. The separator is the ASCII
     # unit separator, not a tab: tab is IFS whitespace in the shell's `read`, so an empty
     # runtime field collapsed and the mounts landed in the runtime variable.
-    from plutonium import refresh_lan, lan_runtime
+    from plutonium import _STORAGE_SUBDIRS, refresh_lan, lan_runtime
     try:
-        refresh_lan(args[0])
+        if len(args) != 1 or args[0] not in _STORAGE_SUBDIRS:
+            raise ValueError("expected one supported offline Plutonium mode")
+        try:
+            busy = _deckops_update_busy()
+        except Exception as ex:
+            busy = None
+            _log.debug("prelaunch lan: DeckOps update check failed: %s", ex)
+        if busy:
+            _log.info("prelaunch lan: offline refresh skipped, %s", busy)
+        else:
+            refresh_lan(args[0])
+    except Exception as ex:
+        # Refresh is advisory; the existing offline tree can still be used.
+        _log.warning("prelaunch lan: offline refresh failed, using existing files: %s", ex)
     finally:
-        print(*lan_runtime(), sep="\x1f")
+        print(*lan_runtime(), sep="\x1f", flush=True)
 
 
 _HANDLERS = {"cod4mp": _cod4mp, "lan": _lan, "iw4sp": _iwpad, "iw5sp": _iwpad}

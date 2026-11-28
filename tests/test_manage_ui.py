@@ -289,7 +289,8 @@ class ManagementUITests(unittest.TestCase):
         labels = [b.text() for b in self.buttons(card)]
         # One primary action naming what it does, Game Options beside it
         self.assertEqual(labels, ["Set Up 1 Mode", "Options"])
-        self.assertEqual(self.buttons(card)[1].accessibleName(), "Game Options")
+        self.assertEqual(self.buttons(card)[1].accessibleName(), "Modern Warfare 1: Options")
+        self.assertEqual(self.buttons(card)[1].accessibleDescription(), "Game Options")
         for button in self.buttons(card):
             self.assertLessEqual(button.minimumSizeHint().width(), card.width() - 20)
         with patch("preflight.check", return_value=[]), \

@@ -410,8 +410,10 @@ class ManagementCard(QFrame):
             b.setStyleSheet(b.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             b.setMinimumWidth(0)
+            b.setAccessibleName(f"{name}: {text}")
             if tip:
                 b.setToolTip(tip)
+                b.setAccessibleDescription(tip)
             bb.addWidget(b, stretch)
             self._buttons.append(b)
             return b
@@ -423,7 +425,6 @@ class ManagementCard(QFrame):
             b = _card_btn("Repair", C_DARK_BTN, tip="Repair the offline launcher")
             if on_readd: b.clicked.connect(lambda: on_readd(gd))
             rm = _card_btn("Remove", C_RED_BTN, tip="Remove Offline Mode")
-            rm.setAccessibleName("Remove Offline Mode")
             if on_offline: rm.clicked.connect(lambda: on_offline(False))
         elif missing:
             n = len(missing)
@@ -432,7 +433,6 @@ class ManagementCard(QFrame):
             b.clicked.connect(lambda: on_setup(gd))
             if ik and ready:
                 opt = _card_btn("Options", C_DARK_BTN, 2, tip="Game Options")
-                opt.setAccessibleName("Game Options")
                 opt.clicked.connect(lambda: on_configure(gd, ik))
         elif not ik and "iw5mp_ds" in keys and on_add_ds:
             b = _card_btn("Get Free MW3", C_IW, tip="Get the free MW3 Dedicated Server from Steam")

@@ -89,45 +89,132 @@ SCRIPT_DIR=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
-BRANCH=""
-# Only a sibling that is part of a DeckOps tree we own, never a stray copy in
-# a shared directory such as /tmp (same guard as launcher.sh and install.sh).
+# Never execute identity files to choose deletion targets. An adjacent identity
+# in a DeckOps tree may confirm the branch, but cannot override paths or names.
 if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/deckops_identity.sh" ] && \
-   [ -O "$SCRIPT_DIR/deckops_identity.sh" ] && [ -f "$SCRIPT_DIR/src/identity.py" ]; then
-    source "$SCRIPT_DIR/deckops_identity.sh"
-elif [ -f "$HOME/DeckOps-Nightly/deckops_identity.sh" ]; then
-    source "$HOME/DeckOps-Nightly/deckops_identity.sh"
+   [ -O "$SCRIPT_DIR/deckops_identity.sh" ] && [ -f "$SCRIPT_DIR/src/identity.py" ] && \
+   [ ! -L "$SCRIPT_DIR/deckops_identity.sh" ]; then
+    if grep -Eq '^BRANCH="stable"([[:space:]]|$)' "$SCRIPT_DIR/deckops_identity.sh"; then
+        warn "This Nightly uninstaller is beside a Stable identity; nothing was removed."
+        exit 1
+    fi
 fi
-if [ "$BRANCH" != "$EXPECTED_BRANCH" ]; then
-    INSTALL_DIR_NAME="DeckOps-Nightly"
-    INSTALL_DIR="$HOME/DeckOps-Nightly"
-    VENV_PYTHON="$INSTALL_DIR/.venv/bin/python3"
-    APP_TITLE="DeckOps Nightly"
-    XDG_ID="deckops-nightly"
-    ENTRY_POINT="$INSTALL_DIR/src/main.py"
-fi
-# This script's own repo always wins. An identity file from an older install
-# (upstream, or from before the fork) has the same BRANCH but another
-# GITHUB_USER, and sourcing it pointed downloads at that repo instead.
 GITHUB_USER="smeltzzz"
 GITHUB_REPO="DeckOps-Nightly"
+INSTALL_DIR_NAME="DeckOps-Nightly"
+APP_TITLE="DeckOps Nightly"
+XDG_ID="deckops-nightly"
 
-# An identity file from an older install can set BRANCH but lack a name below. The
-# removals at the end build paths from them ("$HOME/.config/$XDG_ID"), and an empty
-# XDG_ID would turn that into the whole of ~/.config. Fill gaps with this branch's
-# own values, then refuse to go on if anything is still empty.
-if [ "$BRANCH" = "$EXPECTED_BRANCH" ]; then
-    : "${INSTALL_DIR_NAME:=DeckOps-Nightly}"
-    : "${XDG_ID:=deckops-nightly}"
-    : "${APP_TITLE:=DeckOps Nightly}"
-    : "${INSTALL_DIR:=$HOME/$INSTALL_DIR_NAME}"
-    : "${VENV_PYTHON:=$INSTALL_DIR/.venv/bin/python3}"
-    : "${ENTRY_POINT:=$INSTALL_DIR/src/main.py}"
-fi
-if [ -z "$HOME" ] || [ -z "$INSTALL_DIR_NAME" ] || [ -z "$XDG_ID" ] || [ -z "$INSTALL_DIR" ]; then
-    echo "  Cannot tell where $EXPECTED_BRANCH is installed (empty HOME or identity); nothing was removed."
+SAFE_HOME=$(realpath -e -- "${HOME:-/}" 2>/dev/null)
+if [[ ${HOME:-} != /* || -z "$SAFE_HOME" || "$SAFE_HOME" = / || ! -d "$SAFE_HOME" || ! -O "$SAFE_HOME" ]]; then
+    warn "Cannot verify your home directory; nothing was removed."
     exit 1
 fi
+# Keep the original spelling for comparisons with paths recorded in VDFs and
+# wrappers. Check each path below HOME against its physical spelling instead.
+HOME="${HOME%/}"
+INSTALL_DIR="$HOME/$INSTALL_DIR_NAME"
+VENV_PYTHON="$INSTALL_DIR/.venv/bin/python3"
+ENTRY_POINT="$INSTALL_DIR/src/main.py"
+
+# For destructive paths, a missing leaf is OK; a symlink, including one in a
+# parent or a dangling link, is not. Pass a physical Steam/library path or a
+# path beneath the verified home. Never reinterpret a relative path.
+plain_path() {
+    local p="$1" expected resolved
+    [[ "$p" = /* && "$p" != / && "$p" != */../* && "$p" != */./* && "$p" != */.. && "$p" != */. ]] || return 1
+    expected="$p"
+    [[ "$p" != "$HOME/"* ]] || expected="$SAFE_HOME/${p#"$HOME/"}"
+    resolved=$(realpath -m -- "$p") && [ "$resolved" = "$expected" ] && [ ! -L "$p" ]
+}
+
+# Print only configured Steam library roots that are real directories, not
+# redirected paths. libraryfolders.vdf and app manifests are mutable metadata:
+# never let their path strings steer cleanup through traversal or symlinks.
+steam_library_steamapps() {
+    local vdf="$STEAM_ROOT/steamapps/libraryfolders.vdf" line libpath candidate
+    [ -n "$STEAM_ROOT" ] && plain_path "$STEAM_ROOT/steamapps" \
+        && [ -d "$STEAM_ROOT/steamapps" ] && printf '%s\n' "$STEAM_ROOT/steamapps"
+    if [ -f "$vdf" ] && [ ! -L "$vdf" ]; then
+        while IFS= read -r line; do
+            libpath=$(sed -n 's/.*"path"[[:space:]]*"\([^"]*\)".*/\1/p' <<< "$line")
+            [[ "$libpath" = /* && "$libpath" != *$'\n'* && "$libpath" != *$'\r'* ]] || continue
+            plain_path "$libpath" || continue
+            for candidate in "$libpath/steamapps" "$libpath/SteamLibrary/steamapps"; do
+                plain_path "$candidate" && [ -d "$candidate" ] && printf '%s\n' "$candidate"
+            done
+        done < "$vdf"
+    fi
+    for candidate in /run/media/deck/*/steamapps /run/media/deck/*/SteamLibrary/steamapps; do
+        plain_path "$candidate" && [ -d "$candidate" ] && printf '%s\n' "$candidate"
+    done
+}
+
+safe_game_install_dir() {
+    local steamapps="$1" appid="$2" acf common name target
+    [[ "$appid" =~ ^[0-9]+$ ]] || return 1
+    plain_path "$steamapps" && [ -d "$steamapps" ] || return 1
+    common="$steamapps/common"
+    plain_path "$common" && [ -d "$common" ] || return 1
+    acf="$steamapps/appmanifest_${appid}.acf"
+    [ -f "$acf" ] && [ ! -L "$acf" ] || return 1
+    name=$(sed -n 's/.*"installdir"[[:space:]]*"\([^"]*\)".*/\1/p' "$acf")
+    [[ -n "$name" && "$name" != */* && "$name" != *\\* && "$name" != . && "$name" != .. \
+       && "$name" != *$'\n'* && "$name" != *$'\r'* ]] || return 1
+    target="$common/$name"
+    plain_path "$target" && [ -d "$target" ] || return 1
+    printf '%s\n' "$target"
+}
+
+# Also covers data-only trees and paths used as inputs by save-backup and the
+# sibling hand-over. Refuse before locking, reading config or closing Steam.
+for p in "$INSTALL_DIR" "$INSTALL_DIR/deckops.json" "$INSTALL_DIR/src" \
+         "$HOME/.config/$XDG_ID" "$HOME/.config/$XDG_ID/vdf_edits.json" \
+         "$HOME/.config/$XDG_ID/vdf_edits.json.applied" \
+         "$HOME/.local/share/$XDG_ID" "$HOME/.local/share/deckops" \
+         "$HOME/.local/share/deckops/save_backup"; do
+    plain_path "$p" || { warn "Refusing redirected uninstall path: $p"; exit 1; }
+done
+if [ -e "$INSTALL_DIR" ] && { [ ! -d "$INSTALL_DIR" ] || [ ! -O "$INSTALL_DIR" ]; }; then
+    warn "The Nightly install directory is not a directory you own; nothing was removed."
+    exit 1
+fi
+
+# Same inodes and update→instance order as launcher.sh/main.py. In the local
+# launcher route fd 9 may already own the update lock; only reuse it if it
+# refers to this exact file and flock succeeds on that open description.
+# Close the descriptors (do not unlock an inherited description) on return.
+open_lifecycle_lock() {
+    local fd="$1" p="$2"
+    plain_path "$p" || return 1
+    if [ -e "$p" ] && { [ ! -f "$p" ] || [ "$(stat -c %h -- "$p")" != 1 ]; }; then
+        return 1
+    fi
+    case "$fd" in
+        9) { exec 9>> "$p"; } 2>/dev/null || { exec 9< "$p"; } 2>/dev/null ;;
+        8) { exec 8>> "$p"; } 2>/dev/null || { exec 8< "$p"; } 2>/dev/null ;;
+    esac
+}
+lock_uninstall() {
+    local update="$INSTALL_DIR/.deckops_update.lock" instance="$INSTALL_DIR/.deckops_instance.lock"
+    if ! command -v flock >/dev/null 2>&1 || ! plain_path "$update" ||
+       { [ -e "$update" ] && { [ ! -f "$update" ] || [ "$(stat -c %h -- "$update")" != 1 ]; }; }; then
+        warn "Cannot verify the DeckOps update lock; nothing was removed."
+        return 1
+    fi
+    if ! [ "$update" -ef /dev/fd/9 ]; then
+        open_lifecycle_lock 9 "$update" || { warn "Cannot open the DeckOps update lock."; return 1; }
+    fi
+    flock -n 9 || { warn "DeckOps is updating or uninstalling in another window. Try again when it finishes."; return 1; }
+    open_lifecycle_lock 8 "$instance" || { warn "Cannot open the DeckOps application lock."; return 1; }
+    # Settings starts the terminal, then quits. Give its app instance time to
+    # exit, but never proceed if that hand-over does not happen.
+    flock -w 5 8 || { warn "Close DeckOps before uninstalling it, then try again."; return 1; }
+    if [ -e "$INSTALL_DIR/.update/transaction.json" ] || [ -L "$INSTALL_DIR/.update/transaction.json" ]; then
+        warn "Finish or recover the interrupted DeckOps update before uninstalling."
+        return 1
+    fi
+}
 
 # ── The other branch ─────────────────────────────────────────────────────────
 # Stable (~/DeckOps) and Nightly (~/DeckOps-Nightly) can be installed side by
@@ -187,6 +274,11 @@ if [ "$CONFIRM" -ne 0 ]; then
 fi
 
 echo ""
+
+# Settings runs this script directly; it does not pass through launcher.sh.
+if [ -d "$INSTALL_DIR" ]; then
+    lock_uninstall || exit 1
+fi
 
 # Use Steam's own shutdown command for a clean exit. This ensures Steam
 # flushes config files and syncs cloud saves before exiting.
@@ -274,13 +366,30 @@ PY
 
 STEAM_ROOT=""
 for r in "${STEAM_ROOTS[@]}"; do
+    [[ "$r" = /* ]] || continue
     if [ -d "$r/steamapps" ]; then
-        STEAM_ROOT="$r"
+        # Native Steam aliases (~/.steam/steam, ~/.steam/root) are normal. Once
+        # the root is chosen, do not follow redirects *beneath* that root.
+        STEAM_ROOT=$(realpath -e -- "$r")
         break
     fi
 done
 
 export DECKOPS_STEAM_ROOT="$STEAM_ROOT"
+if [ -n "$STEAM_ROOT" ]; then
+    for p in "$STEAM_ROOT/steamapps" "$STEAM_ROOT/steamapps/common" \
+             "$STEAM_ROOT/steamapps/libraryfolders.vdf" "$STEAM_ROOT/config" \
+             "$STEAM_ROOT/config/config.vdf" "$STEAM_ROOT/config/config.vdf.deckops_uninstall.bak" \
+             "$STEAM_ROOT/appcache" "$STEAM_ROOT/appcache/appinfo.vdf" \
+             "$STEAM_ROOT/appcache/appinfo.vdf.deckops_uninstall.bak" \
+             "$STEAM_ROOT/userdata" "$STEAM_ROOT/userdata/"[0-9]* \
+             "$STEAM_ROOT/userdata/"[0-9]*/config \
+             "$STEAM_ROOT/userdata/"[0-9]*/config/{localconfig.vdf,shortcuts.vdf,grid,controller_configs} \
+             "$STEAM_ROOT/userdata/"[0-9]*/config/{localconfig,shortcuts}.vdf{.bak,.deckops_uninstall.bak}; do
+        [[ "$p" != *\** || -e "$p" || -L "$p" ]] || continue
+        plain_path "$p" || { warn "Refusing redirected Steam path: $p"; exit 1; }
+    done
+fi
 
 # Whatever this branch set up last points into its own folder: Steam launch
 # options (prelaunch.sh, and on LCD the venv's python + src/cache_cleanup.py),
@@ -607,57 +716,27 @@ PYEOF
     exit 0
 fi
 
-info "Closing Steam..."
+if [ ! -d "$INSTALL_DIR" ]; then
+    warn "No Nightly install directory was found; nothing was removed."
+    exit 1
+fi
+
+# Normal uninstall edits Steam config and game files too. Steam must be fully
+# closed before those writes, or its in-memory state can restore DeckOps launch
+# options after the uninstaller has removed the files they reference.
 close_steam
 
-echo ""
-
-success "Steam found at $STEAM_ROOT"
-
 find_install_dir() {
-    local appid="$1"
-    local acf=""
-
-    # Build list of all steamapps dirs to search
+    local appid="$1" dir found
     local search_dirs=()
-    [ -n "$STEAM_ROOT" ] && search_dirs+=("$STEAM_ROOT/steamapps")
-
-    # Parse libraryfolders.vdf for additional library paths
-    local vdf="$STEAM_ROOT/steamapps/libraryfolders.vdf"
-    if [ -f "$vdf" ]; then
-        while IFS= read -r line; do
-            local libpath
-            libpath=$(echo "$line" | sed -n 's/.*"path"[[:space:]]*"\([^"]*\)".*/\1/p')
-            if [ -n "$libpath" ]; then
-                search_dirs+=("$libpath/steamapps")
-                search_dirs+=("$libpath/SteamLibrary/steamapps")
-            fi
-        done < "$vdf"
-    fi
-
-    # Brute-force SD card mount points
-    for mount in /run/media/deck/*/SteamLibrary/steamapps /run/media/deck/*/steamapps; do
-        [ -d "$mount" ] && search_dirs+=("$mount")
-    done
-
-    # Search all dirs for the app manifest
+    while IFS= read -r dir; do
+        [ -n "$dir" ] && search_dirs+=("$dir")
+    done < <(steam_library_steamapps)
     for dir in "${search_dirs[@]}"; do
-        local candidate="$dir/appmanifest_${appid}.acf"
-        if [ -f "$candidate" ]; then
-            acf="$candidate"
-            break
-        fi
+        found=$(safe_game_install_dir "$dir" "$appid") || continue
+        [ -n "$found" ] && { printf '%s\n' "$found"; return 0; }
     done
-
-    if [ -f "$acf" ]; then
-        local install_name
-        install_name=$(sed -n 's/.*"installdir"[[:space:]]*"\([^"]*\)".*/\1/p' "$acf")
-        if [ -n "$install_name" ]; then
-            echo "$(dirname "$acf")/common/$install_name"
-            return
-        fi
-    fi
-    echo ""
+    printf '\n'
 }
 
 restore_exe() {
@@ -801,6 +880,7 @@ a title with one of DeckOps' (a user's own Call of Duty shortcut, say) is not.
 """
 
 import os
+import re
 
 
 def write_file(path, data):
@@ -948,6 +1028,61 @@ def has_sentinel(folder):
         return any(n.startswith("deckops_") and n.endswith(".json") for n in os.listdir(folder))
     except OSError:
         return False
+
+
+def _plain_directory(path):
+    """Reject traversal and symlink redirection in untrusted Steam library paths."""
+    return (isinstance(path, str) and os.path.isabs(path) and os.path.normpath(path) == path
+            and os.path.isdir(path) and os.path.realpath(path) == path and not os.path.islink(path))
+
+
+def find_install_dir(steam_root, appid):
+    """Return an app's real directory only when metadata resolves beneath common/."""
+    if not re.fullmatch(r"[0-9]+", str(appid)) or not _plain_directory(steam_root):
+        return None
+    steamapps_dirs = []
+
+    def add_library(path):
+        if not _plain_directory(path):
+            return
+        for steamapps in (os.path.join(path, "steamapps"),
+                          os.path.join(path, "SteamLibrary", "steamapps")):
+            if _plain_directory(steamapps) and steamapps not in steamapps_dirs:
+                steamapps_dirs.append(steamapps)
+
+    add_library(steam_root)
+    libraries = os.path.join(steam_root, "steamapps", "libraryfolders.vdf")
+    try:
+        if not os.path.islink(libraries):
+            with open(libraries, encoding="utf-8", errors="replace") as stream:
+                for path in re.findall(r'"path"\s+"([^"\r\n]+)"', stream.read()):
+                    add_library(path)
+    except OSError:
+        pass
+    import glob
+    for pattern in ("/run/media/deck/*",):
+        for path in glob.glob(pattern):
+            add_library(path)
+
+    for steamapps in steamapps_dirs:
+        manifest = os.path.join(steamapps, f"appmanifest_{appid}.acf")
+        if os.path.islink(manifest) or not os.path.isfile(manifest):
+            continue
+        try:
+            with open(manifest, encoding="utf-8", errors="replace") as stream:
+                match = re.search(r'"installdir"\s+"([^"\r\n]+)"', stream.read())
+        except OSError:
+            continue
+        name = match.group(1) if match else ""
+        if not name or "/" in name or "\\" in name or name in (".", "..") \
+                or any(ord(char) < 32 for char in name):
+            continue
+        common = os.path.join(steamapps, "common")
+        target = os.path.join(common, name)
+        if (_plain_directory(common) and _plain_directory(target)
+                and os.path.commonpath((common, target)) == common and target != common):
+            return target
+    return None
 
 
 def readable(data):
@@ -2588,19 +2723,10 @@ if [ -n "$STEAM_ROOT" ]; then
     info "Sweeping stale plut_lan.sh sidecars..."
 
     LAN_SWEEP_DIRS=()
-    [ -d "$STEAM_ROOT/steamapps/common" ] && LAN_SWEEP_DIRS+=("$STEAM_ROOT/steamapps/common")
-
-    LF_VDF_SWEEP="$STEAM_ROOT/steamapps/libraryfolders.vdf"
-    if [ -f "$LF_VDF_SWEEP" ]; then
-        while IFS= read -r libpath; do
-            [ -d "$libpath/steamapps/common" ] && LAN_SWEEP_DIRS+=("$libpath/steamapps/common")
-            [ -d "$libpath/SteamLibrary/steamapps/common" ] && LAN_SWEEP_DIRS+=("$libpath/SteamLibrary/steamapps/common")
-        done < <(sed -n 's/.*"path"[[:space:]]*"\([^"]*\)".*/\1/p' "$LF_VDF_SWEEP")
-    fi
-
-    for mount in /run/media/deck/*/steamapps/common /run/media/deck/*/SteamLibrary/steamapps/common; do
-        [ -d "$mount" ] && LAN_SWEEP_DIRS+=("$mount")
-    done
+    while IFS= read -r steamapps; do
+        common="$steamapps/common"
+        plain_path "$common" && [ -d "$common" ] && LAN_SWEEP_DIRS+=("$common")
+    done < <(steam_library_steamapps)
 
     lan_removed=0
     for common_dir in "${LAN_SWEEP_DIRS[@]}"; do
@@ -2799,20 +2925,10 @@ PYEOF
 
     # Build list of all compatdata dirs (internal + SD card + any extra libraries)
     COMPAT_DIRS=()
-    [ -d "$STEAM_ROOT/steamapps/compatdata" ] && COMPAT_DIRS+=("$STEAM_ROOT/steamapps/compatdata")
-
-    # Parse libraryfolders.vdf for additional library paths
-    LF_VDF="$STEAM_ROOT/steamapps/libraryfolders.vdf"
-    if [ -f "$LF_VDF" ]; then
-        while IFS= read -r libpath; do
-            [ -d "$libpath/steamapps/compatdata" ] && COMPAT_DIRS+=("$libpath/steamapps/compatdata")
-        done < <(sed -n 's/.*"path"[[:space:]]*"\([^"]*\)".*/\1/p' "$LF_VDF")
-    fi
-
-    # Brute-force SD card mount points
-    for mount in /run/media/deck/*/steamapps/compatdata /run/media/deck/*/SteamLibrary/steamapps/compatdata; do
-        [ -d "$mount" ] && COMPAT_DIRS+=("$mount")
-    done
+    while IFS= read -r steamapps; do
+        compat="$steamapps/compatdata"
+        plain_path "$compat" && [ -d "$compat" ] && COMPAT_DIRS+=("$compat")
+    done < <(steam_library_steamapps)
 
     # Heroic Games Launcher's shared prefix root (LCD Plutonium target).
     # The LCD path puts Plutonium at:
@@ -3225,29 +3341,7 @@ SHORTCUTS = {
 }
 
 def find_install_dir(steam_root, appid):
-    """Find the install directory for a Steam appid."""
-    search_dirs = [os.path.join(steam_root, "steamapps")]
-    
-    # Parse libraryfolders.vdf
-    vdf_path = os.path.join(steam_root, "steamapps", "libraryfolders.vdf")
-    if os.path.exists(vdf_path):
-        with open(vdf_path, "r", errors="replace") as f:
-            for match in re.findall(r'"path"\s+"([^"]+)"', f.read()):
-                search_dirs.append(os.path.join(match, "steamapps"))
-                search_dirs.append(os.path.join(match, "SteamLibrary", "steamapps"))
-    
-    # SD card paths
-    for pattern in ["/run/media/deck/*/SteamLibrary/steamapps", "/run/media/deck/*/steamapps"]:
-        search_dirs.extend(glob.glob(pattern))
-    
-    for steamapps in search_dirs:
-        acf = os.path.join(steamapps, f"appmanifest_{appid}.acf")
-        if os.path.exists(acf):
-            with open(acf, "r", errors="replace") as f:
-                match = re.search(r'"installdir"\s+"([^"]+)"', f.read())
-                if match:
-                    return os.path.join(steamapps, "common", match.group(1))
-    return None
+    return deckops_vdf.find_install_dir(steam_root, appid)
 
 def calc_shortcut_appid(exe_path, name):
     """Calculate Steam's shortcut appid from exe path and name."""
@@ -3553,27 +3647,7 @@ def get_deck_serial():
         return None
 
 def find_install_dir(steam_root, appid):
-    """Find the install directory for a Steam appid."""
-    search_dirs = [os.path.join(steam_root, "steamapps")]
-    
-    vdf_path = os.path.join(steam_root, "steamapps", "libraryfolders.vdf")
-    if os.path.exists(vdf_path):
-        with open(vdf_path, "r", errors="replace") as f:
-            for match in re.findall(r'"path"\s+"([^"]+)"', f.read()):
-                search_dirs.append(os.path.join(match, "steamapps"))
-                search_dirs.append(os.path.join(match, "SteamLibrary", "steamapps"))
-    
-    for pattern in ["/run/media/deck/*/SteamLibrary/steamapps", "/run/media/deck/*/steamapps"]:
-        search_dirs.extend(glob.glob(pattern))
-    
-    for steamapps in search_dirs:
-        acf = os.path.join(steamapps, f"appmanifest_{appid}.acf")
-        if os.path.exists(acf):
-            with open(acf, "r", errors="replace") as f:
-                match = re.search(r'"installdir"\s+"([^"]+)"', f.read())
-                if match:
-                    return os.path.join(steamapps, "common", match.group(1))
-    return None
+    return deckops_vdf.find_install_dir(steam_root, appid)
 
 def calc_shortcut_appid(exe_path, name):
     """Calculate Steam's shortcut appid from exe path and name."""

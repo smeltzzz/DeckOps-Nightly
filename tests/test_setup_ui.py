@@ -152,6 +152,20 @@ class SetupUITests(unittest.TestCase):
         self.wizard._finish()
         self.assertIs(self.stack.currentWidget(), library)
 
+    def test_setup_choice_selection_survives_back_navigation(self):
+        self.wizard._pick_os("steamos")
+        self.wizard._back_to_os()
+        self.assertTrue(self.wizard._choice_buttons["_os_section"]["steamos"].isChecked())
+
+        self.wizard._pick_device("sd_lcd")
+        self.wizard._back_to_device_from_name()
+        self.assertTrue(self.wizard._choice_buttons["_model_section"]["sd_lcd"].isChecked())
+
+        self.wizard._pick_play_mode("docked")
+        self.wizard._back_to_prev_from_res()
+        self.assertTrue(self.wizard._choice_buttons["_play_section"]["docked"].isChecked())
+        self.assertIn("QPushButton:checked", self.wizard._choice_buttons["_os_section"]["steamos"].styleSheet())
+
     def test_controller_choices_are_not_part_of_setup(self):
         self.assertNotIn("_gyro_section", self.wizard._scrolls)
         self.assertNotIn("_gyro_mode_section", self.wizard._scrolls)

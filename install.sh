@@ -89,65 +89,69 @@ info "Checking dependencies..."
 
 command -v python3 &>/dev/null || die "Python 3 is not installed."
 command -v curl    &>/dev/null || die "curl is not installed."
-command -v unzip   &>/dev/null || die "unzip is not installed."
+# ZIP extraction uses Python so no archive path is written before validation.
 
 PYTHON_VER=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
     || die "Python 3.10 or newer is required (found $PYTHON_VER)."
 success "Python $PYTHON_VER found."
 
+# Keep this small bootstrap check in sync with launcher.sh. The verifier comes
+# from a separate commit-pinned raw download, not from the ZIP it is checking.
+# Check its blob against GitHub's tree before running it. This is repository/HTTPS
+# trust, not signature verification.
+fetch_archive_verifier() {
+    local sha="$1" dir="$2"
+    curl -q -sf --proto '=https' --max-time 20 \
+        "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${sha}?recursive=1" \
+        -o "$dir/tree.json" && \
+    curl -q -sf --proto '=https' --max-time 20 \
+        "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$sha/src/update_manifest.py" \
+        -o "$dir/verifier.py" && \
+    python3 -I - "$dir/tree.json" "$dir/verifier.py" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+
+try:
+    tree = json.loads(Path(sys.argv[1]).read_bytes())
+    matches = [entry for entry in tree["tree"] if entry["path"] == "src/update_manifest.py"]
+    code = Path(sys.argv[2]).read_bytes()
+    blob = hashlib.sha1(b"blob %d\0" % len(code) + code).hexdigest()
+    valid = (tree["truncated"] is False and len(matches) == 1 and matches[0]["type"] == "blob"
+             and matches[0]["mode"] in ("100644", "100755") and matches[0]["sha"] == blob)
+except (OSError, ValueError, KeyError, TypeError):
+    valid = False
+if not valid:
+    sys.exit("DeckOps: could not authenticate the archive verifier against GitHub's tree.")
+PY
+}
+
 # ── step 2: download one immutable commit ────────────────────────────────────
 info "Downloading DeckOps..."
-
-# Pin the archive before downloading. Asking for main.zip first and the
-# current main SHA after copying it can mark old files as a newer build when
-# a push happens between requests; the launcher would then skip the update.
-INITIAL_SHA=$(curl -sf --max-time 10 \
+INITIAL_SHA=$(set -o pipefail; curl -q -sf --proto '=https' --max-time 10 \
     "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/commits/main" \
-    | grep -m1 '"sha"' | cut -d'"' -f4)
-if [[ "$INITIAL_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-    ARCHIVE_REF="$INITIAL_SHA"
-else
-    INITIAL_SHA=""
-    ARCHIVE_REF="refs/heads/main"
-    warn "Could not pin a version; DeckOps will verify it on the next update."
-fi
-TMPZIP="$(mktemp /tmp/deckops_XXXXXX.zip)"
-TMPDIR_EXTRACT=""
-# `die` exits from many places below: don't leave the archive and its extraction in /tmp
-trap 'rm -f "$TMPZIP"; [ -n "$TMPDIR_EXTRACT" ] && rm -rf "$TMPDIR_EXTRACT"' EXIT
-# Give up on a connection that never opens or a transfer that stalls (under 1 KB/s for
-# 60 s) instead of leaving the installer frozen on a dead Wi-Fi link; a slow but moving
-# download is not cut off.
-curl -fL --progress-bar --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
-    "https://github.com/$GITHUB_USER/$GITHUB_REPO/archive/$ARCHIVE_REF.zip" -o "$TMPZIP" \
+    | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["sha"])') \
+    && [[ "$INITIAL_SHA" =~ ^[0-9a-f]{40}$ ]] \
+    || die "Could not pin a version. Check your internet connection, or try again in about an hour (GitHub may be limiting downloads)."
+
+TMPDIR_EXTRACT="$(mktemp -d /tmp/deckops_extract_XXXXXX)" || die "Could not create download staging directory."
+trap 'rm -rf "$TMPDIR_EXTRACT"' EXIT
+fetch_archive_verifier "$INITIAL_SHA" "$TMPDIR_EXTRACT" \
+    || die "Could not verify the download against GitHub. Check your internet connection and retry."
+TMPZIP="$TMPDIR_EXTRACT/archive.zip"
+# Give up on a stalled transfer, but don't cut off a slow download that's still moving.
+curl -q -fL --proto '=https' --proto-redir '=https' --progress-bar \
+    --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
+    "https://github.com/$GITHUB_USER/$GITHUB_REPO/archive/$INITIAL_SHA.zip" -o "$TMPZIP" \
     || die "Download failed. Check your internet connection, or try again in about an hour (GitHub may be limiting downloads)."
-success "Download complete."
 
-# ── step 3: extract ───────────────────────────────────────────────────────────
+# ── step 3: verify and extract ────────────────────────────────────────────────
+EXTRACTED="$TMPDIR_EXTRACT/files"
+python3 -I "$TMPDIR_EXTRACT/verifier.py" extract-verified "$TMPZIP" "$EXTRACTED" < "$TMPDIR_EXTRACT/tree.json" \
+    || die "The downloaded archive does not match GitHub. Try the install again."
+rm -f "$TMPZIP"
+success "Download verified."
 info "Installing to $INSTALL_DIR..."
-
-TMPDIR_EXTRACT="$(mktemp -d /tmp/deckops_extract_XXXXXX)"
-unzip -qq "$TMPZIP" -d "$TMPDIR_EXTRACT" || die "Failed to extract archive."
-rm "$TMPZIP"
-
-EXTRACTED=$(find "$TMPDIR_EXTRACT" -maxdepth 1 -mindepth 1 -type d | head -1)
-[ -z "$EXTRACTED" ] && EXTRACTED="$TMPDIR_EXTRACT"
-
-# A pinned archive is checked file by file against GitHub's tree for that
-# commit (catches a corrupted or altered download). Without the tree, HTTPS is relied on.
-if [ -n "$INITIAL_SHA" ]; then
-    TREE_JSON="$TMPDIR_EXTRACT.tree.json"
-    if curl -sf --max-time 20 \
-            "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${INITIAL_SHA}?recursive=1" \
-            -o "$TREE_JSON"; then
-        python3 "$EXTRACTED/src/update_manifest.py" verify-tree "$EXTRACTED" < "$TREE_JSON" \
-            || { rm -f "$TREE_JSON"; die "The downloaded archive does not match GitHub. Try the install again."; }
-    else
-        warn "Could not fetch GitHub's file list to verify the download; relying on HTTPS."
-    fi
-    rm -f "$TREE_JSON"
-fi
 
 mkdir -p "$INSTALL_DIR"
 
@@ -159,9 +163,14 @@ mkdir -p "$INSTALL_DIR"
 # works on a read-only descriptor too. Without either, copying unlocked could race an
 # update, so stop and say how to fix it.
 if command -v flock >/dev/null 2>&1; then
-    { exec 8> "$INSTALL_DIR/.deckops_update.lock"; } 2>/dev/null \
-        || { exec 8< "$INSTALL_DIR/.deckops_update.lock"; } 2>/dev/null \
-        || die "Could not open the DeckOps update lock ($INSTALL_DIR/.deckops_update.lock). Check that $INSTALL_DIR belongs to you (e.g. sudo chown -R $(id -un): \"$INSTALL_DIR\"), then try again."
+    UPDATE_LOCK_PATH="$INSTALL_DIR/.deckops_update.lock"
+    if [ -L "$UPDATE_LOCK_PATH" ] || { [ -e "$UPDATE_LOCK_PATH" ] && \
+         { [ ! -f "$UPDATE_LOCK_PATH" ] || [ "$(stat -c %h -- "$UPDATE_LOCK_PATH" 2>/dev/null)" != 1 ]; }; }; then
+        die "Refusing unsafe DeckOps update lock path: $UPDATE_LOCK_PATH"
+    fi
+    { exec 8>> "$UPDATE_LOCK_PATH"; } 2>/dev/null \
+        || { exec 8< "$UPDATE_LOCK_PATH"; } 2>/dev/null \
+        || die "Could not open the DeckOps update lock ($UPDATE_LOCK_PATH). Check that $INSTALL_DIR belongs to you (e.g. sudo chown -R $(id -un): \"$INSTALL_DIR\"), then try again."
     flock -n 8 || die "DeckOps is updating in another window. Wait for it to finish, then try again."
     # A repair replaces live modules; never do it beneath an open app.
     if [ -f "$INSTALL_DIR/.deckops_instance.lock" ]; then
@@ -178,7 +187,7 @@ if [ -f "$INSTALL_DIR/.update/transaction.json" ]; then
     RECOVER_SCRIPT="$INSTALL_DIR/src/update_manifest.py"
     [ -f "$RECOVER_SCRIPT" ] || RECOVER_SCRIPT="$EXTRACTED/src/update_manifest.py"
     [ -f "$RECOVER_SCRIPT" ] && \
-        python3 "$RECOVER_SCRIPT" recover "$INSTALL_DIR" >/dev/null 2>&1 \
+        python3 -I "$RECOVER_SCRIPT" recover "$INSTALL_DIR" >/dev/null 2>&1 \
         && [ ! -f "$INSTALL_DIR/.update/transaction.json" ] \
         || die "Could not undo an interrupted update. Your files were kept; contact DeckOps support before reinstalling."
 fi
@@ -191,21 +200,23 @@ if [[ "$PREVIOUS_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$PREVIOUS_SHA" != "$INITIAL_SHA
     PREVIOUS_LIST="$(mktemp /tmp/deckops_previous_XXXXXX)"
     if ! (set -o pipefail; curl -sf --max-time 20 \
             "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${PREVIOUS_SHA}?recursive=1" \
-            | python3 "$EXTRACTED/src/update_manifest.py" tree > "$PREVIOUS_LIST" 2>/dev/null); then
+            | python3 -I "$EXTRACTED/src/update_manifest.py" tree > "$PREVIOUS_LIST" 2>/dev/null); then
         rm -f "$PREVIOUS_LIST"
         PREVIOUS_LIST="none"
     fi
 fi
 
-# An unpinned archive is marked 0, not the tracked VERSION from the zip. The
-# journal backs up every replaced file before writing anything (including
-# VERSION). A failed copy rolls back now; a power cut is recovered at startup.
+# The journal backs up every replaced file, including VERSION. Record the
+# verified pin, never the tracked VERSION from the zip (0 is the legacy
+# unknown-version sentinel; step 2 now requires a pin before reaching here).
+# A failed copy rolls back now; a power cut is recovered at startup.
 if [ -n "$INITIAL_SHA" ]; then
     INSTALLED_VERSION="$INITIAL_SHA"
 else
     INSTALLED_VERSION="0"
 fi
-if ! python3 "$EXTRACTED/src/update_manifest.py" apply \
+# This staged script is byte-for-byte checked by the separately authenticated helper above.
+if ! python3 -I "$EXTRACTED/src/update_manifest.py" apply \
         "$INSTALL_DIR" "$EXTRACTED" "$INSTALLED_VERSION" full "$PREVIOUS_LIST"; then
     [ "$PREVIOUS_LIST" = "none" ] || rm -f "$PREVIOUS_LIST"
     die "Could not install DeckOps. Your previous files were kept; retry the install."

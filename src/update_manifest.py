@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -149,8 +150,8 @@ def _path(value, allow_protected=False):
         raise ValueError("unsafe update path")
     if ":" in value.split("/")[0]:
         raise ValueError("unsafe update path")
-    # The update's own staging area is never a legitimate repo path
-    if value == ".update" or value.startswith(".update/"):
+    # Replacing a lock's inode would allow two processes to hold it at once.
+    if value.split("/", 1)[0] in {".update", ".deckops_update.lock", INSTANCE_LOCK}:
         raise ValueError("protected update path")
     if not allow_protected and _protected(value):
         raise ValueError("protected update path")
@@ -261,35 +262,96 @@ def verify(path, sha):
     return h.hexdigest() == sha
 
 
-def verify_tree(root, data):
-    """Check an extracted full-repo archive against GitHub's git tree for the
-    same commit: every blob present with the right hash and nothing extra.
-    Returns a list of problems (empty when the archive matches)."""
+def _archive_tree(data):
+    """The full updater supports regular Git blobs, not symlinks or submodules."""
     tree = data.get("tree") if isinstance(data, dict) else None
-    if not isinstance(tree, list) or data.get("truncated"):
+    if not isinstance(tree, list) or data.get("truncated") is not False:
         raise ValueError("incomplete GitHub file list")
+    blobs, seen, directories = {}, set(), set()
+    for entry in tree:
+        rel = _path(entry["path"], allow_protected=True)
+        sha, mode, kind = entry["sha"], entry["mode"], entry["type"]
+        if rel in seen or not _SHA.fullmatch(sha):
+            raise ValueError(f"invalid GitHub tree entry: {rel}")
+        seen.add(rel)
+        if kind == "tree" and mode == "040000":
+            directories.add(rel)
+        elif kind == "blob" and mode in ("100644", "100755"):
+            size = entry.get("size")
+            if size is not None and (type(size) is not int or size < 0):
+                raise ValueError(f"invalid GitHub file size: {rel}")
+            blobs[rel] = (sha, int(mode[-3:], 8), size)
+        else:
+            raise ValueError(f"unsupported GitHub tree entry: {rel}")
+        directories.update(parent.as_posix() for parent in Path(rel).parents if parent != Path("."))
+    if not blobs or blobs.keys() & directories:
+        raise ValueError("invalid GitHub file list")
+    return blobs, directories
+
+
+def verify_tree(root, data):
+    """Return problems in an extracted full-repo archive (empty when valid)."""
+    expected, directories = _archive_tree(data)
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("invalid archive root")
     problems = []
-    expected = set()
-    for e in tree:
-        if not isinstance(e, dict) or e.get("type") != "blob":
-            continue
-        rel, sha = e.get("path"), e.get("sha")
-        if not isinstance(rel, str) or not isinstance(sha, str):
-            continue
-        expected.add(rel)
-        target = Path(root, rel)
-        if e.get("mode") == "120000":       # symlink: archive form varies
-            continue
+    for rel, (sha, _, size) in expected.items():
+        target = _file(root, rel)
         if not target.is_file():
             problems.append(f"missing {rel}")
-        elif not verify(str(target), sha):
+        elif (size is not None and target.stat().st_size != size) or not verify(target, sha):
             problems.append(f"changed {rel}")
-    for base, _, names in os.walk(root):
-        for name in names:
-            rel = Path(base, name).relative_to(root).as_posix()
-            if rel not in expected:
+    for base, dirs, names in os.walk(root):
+        for name in dirs + names:
+            path = Path(base, name)
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink() or rel not in (directories if name in dirs else expected):
                 problems.append(f"unexpected {rel}")
     return problems
+
+
+def extract_verified_archive(archive, root, data):
+    """Extract only GitHub-listed regular files into a fresh private directory."""
+    expected, directories = _archive_tree(data)
+    root = Path(root)
+    with zipfile.ZipFile(archive) as bundle:
+        files, seen = {}, set()
+        prefix = None
+        # Validate every member before creating anything, including members that
+        # unzip would otherwise sanitize or resolve through a symlink.
+        for member in bundle.infolist():
+            name = member.orig_filename
+            directory = name.endswith("/")
+            name = _path(name[:-1] if directory else name, allow_protected=True)
+            top, _, rel = name.partition("/")
+            if prefix is None:
+                prefix = top
+            kind = stat.S_IFMT(member.external_attr >> 16)
+            if (top != prefix or name in seen
+                    or kind not in (0, stat.S_IFDIR if directory else stat.S_IFREG)):
+                raise ValueError(f"invalid archive member: {name}")
+            seen.add(name)
+            if directory and (not rel or rel in directories):
+                continue
+            if directory or rel not in expected:
+                raise ValueError(f"unexpected archive member: {name}")
+            _, _, size = expected[rel]
+            if size is not None and size != member.file_size:
+                raise ValueError(f"archive size does not match GitHub: {rel}")
+            files[rel] = member
+        if files.keys() != expected.keys():
+            raise ValueError("archive is missing GitHub files")
+        root.mkdir()
+        for rel, member in files.items():
+            sha, mode, _ = expected[rel]
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(member) as source, target.open("xb") as destination:
+                shutil.copyfileobj(source, destination)
+            if not verify(target, sha):
+                raise ValueError(f"archive does not match GitHub: {rel}")
+            target.chmod(mode)
 
 
 def _file(root, relative):
@@ -303,18 +365,41 @@ def _file(root, relative):
 
 
 def _sync_dir(path):
-    """Best-effort directory sync for an interrupted update after a power cut."""
-    if os.name != "posix":
-        return
-    try:
+    """Persist directory entries before relying on them after a power cut."""
+    if os.name == "posix":
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def _sync_live_dirs(install, paths):
+    # A new nested file may have created several directories. Sync children
+    # before parents, all the way up to the install root (which holds VERSION).
+    directories = {install}
+    for path in paths:
+        parent = path.parent
+        while parent != install:
+            if parent.is_dir():
+                directories.add(parent)
+            parent = parent.parent
+    for directory in sorted(directories, key=lambda path: (-len(path.parts), path)):
+        _sync_dir(directory)
+
+
+def _retire_journal(journal, backups):
+    # Do not delete rollback files until the active journal name is durably
+    # gone. Keep the journal available for a retry if the directory sync fails.
+    retired = journal.with_suffix(".retired")
+    journal.replace(retired)
+    try:
+        _sync_dir(journal.parent)
     except OSError:
-        # Some removable filesystems do not support fsync on directories.
-        pass
+        retired.replace(journal)
+        raise
+    retired.unlink()
+    shutil.rmtree(backups, ignore_errors=True)
 
 
 def _durable_json(path, value):
@@ -399,16 +484,17 @@ def _changes(stage, rows, full, install=None, previous=()):
 def recover_update(install_dir):
     """Restore all old files if an update was interrupted, including VERSION."""
     install = Path(install_dir)
-    update = install / ".update"
-    journal = update / _JOURNAL
+    journal = _file(install, f".update/{_JOURNAL}")
     if not journal.exists():
         return False
     with open(journal, encoding="utf-8") as stream:
         data = json.load(stream)
-    backups = update / "rollback"
+    backups = _file(install, ".update/rollback")
+    targets = []
     for relative, existed in data["files"]:
         _path(relative)
         target = _file(install, relative)
+        targets.append(target)
         if existed:
             source = _file(backups, relative)
             if not source.is_file():
@@ -424,9 +510,8 @@ def recover_update(install_dir):
         _replace_file(old, version)
     elif version.is_file():
         version.unlink()
-    journal.unlink()
-    _sync_dir(update)
-    shutil.rmtree(backups, ignore_errors=True)
+    _sync_live_dirs(install, [*targets, version])
+    _retire_journal(journal, backups)
     return True
 
 
@@ -443,12 +528,12 @@ def apply_update(install_dir, stage_dir, remote_sha, rows=(), full=False, previo
     if not _SHA.fullmatch(remote_sha) and not (full and remote_sha == "0"):
         raise ValueError("invalid target version")
     install, stage = Path(install_dir), Path(stage_dir)
-    update = install / ".update"
-    journal = update / _JOURNAL
+    journal = _file(install, f".update/{_JOURNAL}")
+    update = journal.parent
     if journal.exists():
         raise RuntimeError("unfinished update must be recovered before applying another")
     selected = _changes(stage, rows, full, install, previous_files)
-    backups = update / "rollback"
+    backups = _file(install, ".update/rollback")
     if backups.exists():
         shutil.rmtree(backups)
     backups.mkdir(parents=True)
@@ -478,10 +563,14 @@ def apply_update(install_dir, stage_dir, remote_sha, rows=(), full=False, previo
     for base, _, _ in os.walk(backups, topdown=False):
         _sync_dir(base)
     _sync_dir(update)
+    _sync_dir(install)  # persist the .update directory itself
+    _sync_dir(install.parent)  # a first install may have just created its root
     _durable_json(journal, {"files": snapshot, "version_existed": version_existed})
+    targets = []
     try:
         for relative, (action, _) in selected.items():
             target = _file(install, relative)
+            targets.append(target)
             if action == "M":
                 _replace_file(_file(stage, relative), target)
             elif target.is_file():
@@ -496,12 +585,11 @@ def apply_update(install_dir, stage_dir, remote_sha, rows=(), full=False, previo
         finally:
             if os.path.exists(name):
                 os.remove(name)
+        _sync_live_dirs(install, [*targets, version])
     except Exception:
         recover_update(install_dir)
         raise
-    journal.unlink()
-    _sync_dir(update)
-    shutil.rmtree(backups, ignore_errors=True)
+    _retire_journal(journal, backups)
 
 
 if __name__ == "__main__":
@@ -519,6 +607,8 @@ if __name__ == "__main__":
                 listed = [line.rstrip("\n") for line in stream if line.strip()]
             for path in prune_obsolete(sys.argv[2], sys.argv[3], listed):
                 print(path)
+        elif len(sys.argv) == 4 and sys.argv[1] == "extract-verified":
+            extract_verified_archive(sys.argv[2], sys.argv[3], json.load(sys.stdin))
         elif len(sys.argv) == 3 and sys.argv[1] == "verify-tree":
             problems = verify_tree(sys.argv[2], json.load(sys.stdin))
             if problems:
@@ -543,6 +633,6 @@ if __name__ == "__main__":
         else:
             raise ValueError("invalid update command")
     except (OSError, ValueError, IndexError, KeyError, TypeError, RuntimeError,
-            SyntaxError, subprocess.CalledProcessError) as exc:
+            SyntaxError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         print(f"DeckOps update check failed: {exc}", file=sys.stderr)
         sys.exit(1)

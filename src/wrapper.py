@@ -2,6 +2,9 @@ import os
 import json
 import re
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
 
 from identity import LEDGER_PATH
 from log import get_logger
@@ -9,6 +12,73 @@ from steam_common import (backup_file as _backup_file, newest_proton_dir, write_
                           atomic_write as _atomic_write, keep_original as _keep_original)
 
 _log = get_logger(__name__)
+
+# Setup's legacy client installers request their Steam changes before the last
+# fallible step (e.g. metadata or DLC). Keep those requests off disk until setup
+# has a successful result for the appid. Other callers retain their normal API.
+_setup_app = ContextVar("setup_app", default=None)
+_settings_commit = ContextVar("settings_commit", default=None)
+
+
+@contextmanager
+def defer_setup_app_settings(steam_root, appid):
+    """Defer this app's launch-option edit until setup reaches its commit point.
+
+    A failed install leaves Steam settings untouched. If the final write cannot
+    be applied, the context raises so setup cannot report a false success.
+    """
+    pending = {"root": os.path.realpath(steam_root), "appid": str(appid)}
+    token = _setup_app.set(pending)
+    try:
+        with steam_app_settings_commit():
+            yield pending
+            options = pending.get("launch_options")
+            if options is not None:
+                flush_token = _setup_app.set(None)
+                try:
+                    if not set_launch_options(steam_root, appid, options,
+                                              replace=pending.get("replace", False)):
+                        raise OSError(f"LaunchOptions not committed for appid {appid}")
+                finally:
+                    _setup_app.reset(flush_token)
+    finally:
+        _setup_app.reset(token)
+
+
+def _pending_app(steam_root, appid):
+    pending = _setup_app.get()
+    if (pending is not None and str(appid) == pending["appid"]
+            and os.path.realpath(steam_root) == pending["root"]):
+        return pending
+    return None
+
+
+@contextmanager
+def steam_app_settings_commit():
+    """Commit a setup operation's VDF changes together, with Steam closed.
+
+    Remember only files this commit actually replaces. If a later write fails,
+    restore the original bytes without overwriting any intervening edits, and
+    do not publish the corresponding uninstall ledger entries.
+    """
+    changes, records = {}, []
+    token = _settings_commit.set((changes, records))
+    try:
+        yield
+    except BaseException:
+        for path, (original, written) in reversed(list(changes.items())):
+            try:
+                if path.read_bytes() == written:
+                    _atomic_write(path, original)
+                else:
+                    _log.error("Steam settings changed during setup; not rolling back %s", path)
+            except OSError:
+                _log.error("Could not roll back Steam settings in %s", path, exc_info=True)
+        raise
+    finally:
+        _settings_commit.reset(token)
+    for record, args in records:
+        record(*args)
 
 # ── VDF edit ledger ──────────────────────────────────────────────────────────
 # Records every VDF edit DeckOps makes so the uninstaller can reverse them
@@ -67,6 +137,10 @@ def _write_ledger(data: dict):
 
 def _record_localconfig(uid: str, appid: str, key: str, value: str):
     """Record a localconfig.vdf edit in the ledger."""
+    commit = _settings_commit.get()
+    if commit is not None:
+        commit[1].append((_record_localconfig, (uid, appid, key, value)))
+        return
     ledger = _read_ledger()
     lc = _ledger_block(ledger, "localconfig")
     uid_block = _ledger_block(lc, uid)
@@ -77,6 +151,10 @@ def _record_localconfig(uid: str, appid: str, key: str, value: str):
 
 def _record_config_vdf(appid: str, key: str, value: str):
     """Record a config.vdf edit in the ledger."""
+    commit = _settings_commit.get()
+    if commit is not None:
+        commit[1].append((_record_config_vdf, (appid, key, value)))
+        return
     ledger = _read_ledger()
     cv = _ledger_block(ledger, "config_vdf")
     section = _ledger_block(cv, key)
@@ -189,17 +267,27 @@ def _write_and_validate_vdf(path: str, data: str, encoding: str = "utf-8",
     with errors="surrogateescape" (localconfig.vdf) is written back the same
     way, so bytes that aren't valid UTF-8 survive unchanged.
     """
+    commit = _settings_commit.get()
     if not _vdf_balanced(data):
+        if commit is not None:
+            raise ValueError(f"Unbalanced Steam VDF: {path}")
         _log.error("VDF edit for %s rejected: braces or quotes don't balance; file left unchanged", path)
         return False
     try:
+        payload = data.encode(encoding, errors or "strict")
+        if commit is not None:
+            changes = commit[0]
+            tracked = Path(path)
+            original = changes[tracked][0] if tracked in changes else tracked.read_bytes()
         _keep_original(path)
         _backup_file(path)
-        _atomic_write(path, data.encode(encoding, errors or "strict"))
+        _atomic_write(path, payload)
+        if commit is not None:
+            changes[tracked] = (original, payload)
     except OSError as ex:
-        # A read-only or full disk for one user's file must not abort the
-        # loop over the remaining users/games; callers treat False as "not
-        # written" and skip the ledger record.
+        if commit is not None:
+            raise
+        # Outside setup, independent Steam accounts are best-effort.
         _log.error("VDF write for %s failed: %s", path, ex)
         return False
     return True
@@ -529,7 +617,7 @@ def find_compatdata(steam_root, appid, game_install_dir=None):
     return None
 
 
-def set_launch_options(steam_root, appid, options):
+def set_launch_options(steam_root, appid, options, *, replace=False):
     """
     Set or append launch options for a Steam game in localconfig.vdf.
 
@@ -542,11 +630,17 @@ def set_launch_options(steam_root, appid, options):
     steam_root  — path to the Steam root directory
     appid       — int or str Steam appid
     options     — launch option string to set, e.g. "iw4x.exe %command%"
+    replace     — replace instead of appending, without a separate clear write
 
     Returns how many Steam accounts have the option in place afterwards. 0 means
     nothing was written (no account has an entry for the game yet, an unreadable
     file, a failed write): callers must not report the option as set then.
     """
+    pending = _pending_app(steam_root, appid)
+    if pending is not None:
+        pending["launch_options"] = options
+        pending["replace"] = replace
+        return 1  # staged; the context raises if the final write fails
     appid = str(appid)
     # Escape double quotes so the value is valid inside a VDF quoted string
     vdf_options = options.replace('"', '\\"')
@@ -564,11 +658,11 @@ def set_launch_options(steam_root, appid, options):
             found = _flat_values(content, block, "LaunchOptions")
             if found:
                 existing = content[found[0][1]:found[0][2]]
-                if vdf_options in existing and len(found) == 1:
+                new_options = vdf_options if replace else (
+                    existing if vdf_options in existing else (existing.strip() + " " + vdf_options).strip())
+                if new_options == existing and len(found) == 1:
                     in_place += 1
                     continue
-                new_options = existing if vdf_options in existing else \
-                    (existing.strip() + " " + vdf_options).strip()
                 content = _set_flat_value(content, found, new_options)
             else:
                 content = _insert_flat(content, block, "LaunchOptions", vdf_options)

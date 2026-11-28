@@ -2097,6 +2097,32 @@ class SteamFileSafetyTests(unittest.TestCase):
         self.assertEqual(orig.read_bytes(), original)
         self.assertEqual(Path(str(self.vdf) + ".bak").read_bytes(), after_first)
 
+    def test_deferred_launch_option_is_committed_only_when_setup_succeeds(self):
+        before = self.vdf.read_bytes()
+        with self.w.defer_setup_app_settings(self.root, "42690"):
+            self.assertEqual(self.w.set_launch_options(self.root, "42690", "final %command%", replace=True), 1)
+            self.assertEqual(self.vdf.read_bytes(), before)
+        self.assertIn(b'"LaunchOptions"\t\t"final %command%"', self.vdf.read_bytes())
+        self.assertIn('"42690"', self.ledger.read_text())
+
+    def test_failed_deferred_setup_restores_vdf_and_does_not_publish_ledger(self):
+        before = self.vdf.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "setup failed"):
+            with self.w.defer_setup_app_settings(self.root, "42690"):
+                self.w.set_launch_options(self.root, "42690", "partial %command%")
+                raise RuntimeError("setup failed")
+        self.assertEqual(self.vdf.read_bytes(), before)
+        self.assertFalse(self.ledger.exists())
+
+    def test_setup_commit_rolls_back_prior_steam_edits_after_later_failure(self):
+        before = self.vdf.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "later phase failed"):
+            with self.w.steam_app_settings_commit():
+                self.w.set_launch_options(self.root, "42690", "new %command%")
+                raise RuntimeError("later phase failed")
+        self.assertEqual(self.vdf.read_bytes(), before)
+        self.assertFalse(self.ledger.exists())
+
 
 class PreflightProbeTests(unittest.TestCase):
     def setUp(self):

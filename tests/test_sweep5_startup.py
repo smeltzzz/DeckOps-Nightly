@@ -287,14 +287,36 @@ class UpdateLockFallbackTests(unittest.TestCase):
         launcher = _between(_text("launcher.sh"), "UPDATE_LOCKED=false", "release_update_lock()")
         self.assertNotIn("|| exit 1", launcher)
         self.assertIn('{ exec 9< "$LOCK_FILE"; } 2>/dev/null', launcher)
+        self.assertIn('[ -L "$LOCK_FILE" ]', launcher)
+        self.assertIn('exec 9>> "$LOCK_FILE"', launcher)
         install = _between(_text("install.sh"), "if command -v flock", "PREVIOUS_SHA=")
-        self.assertIn('{ exec 8< "$INSTALL_DIR/.deckops_update.lock"; } 2>/dev/null', install)
+        self.assertIn('{ exec 8< "$UPDATE_LOCK_PATH"; } 2>/dev/null', install)
+        self.assertIn('[ -L "$UPDATE_LOCK_PATH" ]', install)
+        self.assertIn('exec 8>> "$UPDATE_LOCK_PATH"', install)
         self.assertIn("|| die ", install)
 
     def _run_launcher_lock(self, install_dir):
         block = _between(_text("launcher.sh"), "UPDATE_LOCKED=false", "# DeckOps checks this lock itself")
         script = f'APP_TITLE=x; INSTALL_DIR="{install_dir}"\nzenity() {{ :; }}\n{block}\necho "LOCKED=$UPDATE_LOCKED"\n'
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+
+    @unittest.skipUnless(_HAS_FLOCK, "requires Linux bash and flock")
+    def test_launcher_refuses_symlink_and_hardlink_lock_paths_without_truncating_targets(self):
+        for kind in ("symlink", "hardlink"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as d:
+                target = Path(d, "sentinel")
+                target.write_text("preserve this data")
+                lock = Path(d, ".deckops_update.lock")
+                try:
+                    if kind == "symlink":
+                        lock.symlink_to(target)
+                    else:
+                        os.link(target, lock)
+                except (OSError, NotImplementedError):
+                    self.skipTest(f"{kind} creation unavailable")
+                result = self._run_launcher_lock(d)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(target.read_text(), "preserve this data")
 
     @unittest.skipUnless(_HAS_FLOCK and hasattr(os, "geteuid") and os.geteuid() != 0,
                          "requires Linux bash, flock and a non-root user")

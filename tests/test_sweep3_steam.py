@@ -317,15 +317,16 @@ class UninstallShellTests(unittest.TestCase):
         self.assertEqual(bad, [])
 
     @_POSIX_ONLY
-    def test_incomplete_identity_file_cannot_empty_the_removed_paths(self):
-        start = TEXT.index("# An identity file from an older install")
-        end = TEXT.index("# ── The other branch")
+    def test_uninstaller_uses_fixed_identity_and_rejects_unverified_home(self):
+        start = TEXT.index("# ── Branch identity")
+        end = TEXT.index("# Same inodes and update→instance order", start)
         guard = TEXT[start:end]
-        script = ('EXPECTED_BRANCH=nightly; BRANCH=nightly; INSTALL_DIR_NAME=""; XDG_ID=""; INSTALL_DIR=""\n'
+        script = ('warn() { :; }; INSTALL_DIR_NAME=""; XDG_ID=""; INSTALL_DIR=""\n'
                   + guard + '\necho "$XDG_ID|$INSTALL_DIR_NAME|$INSTALL_DIR"\n')
-        out = subprocess.run(["bash", "-c", script], env=dict(os.environ, HOME="/home/test"),
-                             capture_output=True, text=True, timeout=30)
-        self.assertEqual(out.stdout.strip(), "deckops-nightly|DeckOps-Nightly|/home/test/DeckOps-Nightly")
+        with tempfile.TemporaryDirectory() as home:
+            out = subprocess.run(["bash", "-c", script], env=dict(os.environ, HOME=home),
+                                 capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.strip(), f"deckops-nightly|DeckOps-Nightly|{home}/DeckOps-Nightly")
         out = subprocess.run(["bash", "-c", script], env=dict(os.environ, HOME=""),
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 1)

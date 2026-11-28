@@ -7,6 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,64 @@ class UninstallSafety(unittest.TestCase):
         self.run_code(DOWNGRADE_RECEIPT, str(receipt), ok=False)
         receipt.write_text(json.dumps({"game_id": "iw5", "files": {"file": 1}}))
         self.run_code(DOWNGRADE_RECEIPT, str(receipt))
+
+    def test_manifest_paths_cannot_redirect_game_cleanup_outside_a_library(self):
+        secondary = self.home / "secondary"
+        steamapps = secondary / "steamapps"
+        common = steamapps / "common"
+        game = common / "Game"
+        game.mkdir(parents=True)
+        manifest = steamapps / "appmanifest_42680.acf"
+        libraryfolders = self.root / "steamapps" / "libraryfolders.vdf"
+        libraryfolders.parent.mkdir(parents=True)
+        libraryfolders.write_text(f'"1" {{ "path" "{secondary}" }}\n')
+        escaped = self.home / "sentinel"
+        escaped.write_text("keep")
+        manifest.write_text('"AppState" { "installdir" "../sentinel" }\n')
+        self.assertEqual(self.run_code(
+            "import deckops_vdf, sys; print(deckops_vdf.find_install_dir(sys.argv[1], '42680'))",
+            str(self.root)).stdout.strip(), "None")
+        self.assertEqual(escaped.read_text(), "keep")
+
+        manifest.write_text('"AppState" { "installdir" "Game" }\n')
+        self.assertEqual(self.run_code(
+            "import deckops_vdf, sys; print(deckops_vdf.find_install_dir(sys.argv[1], '42680'))",
+            str(self.root)).stdout.strip(), str(game))
+
+        alias = self.home / "secondary-alias"
+        try:
+            alias.symlink_to(secondary, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation unavailable")
+        libraryfolders.write_text(f'"1" {{ "path" "{alias}" }}\n')
+        self.assertEqual(self.run_code(
+            "import deckops_vdf, sys; print(deckops_vdf.find_install_dir(sys.argv[1], '42680'))",
+            str(self.root)).stdout.strip(), "None")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires bash")
+    def test_shell_find_install_dir_rejects_manifest_traversal(self):
+        start = TEXT.index("plain_path() {")
+        middle = TEXT.index("# Also covers data-only trees", start)
+        helper_end = TEXT.index("find_install_dir() {", middle)
+        find_end = TEXT.index("\nrestore_exe() {", helper_end)
+        functions = TEXT[start:middle] + TEXT[helper_end:find_end]
+        steamapps = self.root / "steamapps"
+        common = steamapps / "common"
+        game = common / "Game"
+        game.mkdir(parents=True)
+        (steamapps / "libraryfolders.vdf").write_text(f'"1" {{ "path" "{self.root}" }}\n')
+        (steamapps / "appmanifest_42680.acf").write_text('"installdir" "../sentinel"\n')
+        (self.root / "sentinel").write_text("keep")
+        script = (f'HOME="{self.home}"; SAFE_HOME="{self.home}"; STEAM_ROOT="{self.root}"\n'
+                  + functions + '\nfind_install_dir 42680\n')
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "")
+        self.assertEqual((self.root / "sentinel").read_text(), "keep")
+
+        (steamapps / "appmanifest_42680.acf").write_text('"installdir" "Game"\n')
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.strip(), str(game), result.stderr)
 
     def test_shortcuts_keep_user_entry_and_reject_malformed_file(self):
         path = self.config / "shortcuts.vdf"
@@ -258,6 +317,14 @@ class UninstallSafety(unittest.TestCase):
         for body in re.findall(r"<<\s*'PYEOF'\n(.*?)\nPYEOF", TEXT, re.S):
             compile(body, "deckops_uninstall.sh/PYEOF", "exec")
         compile(REPOINT, "deckops_uninstall.sh/REPOINT_PY", "exec")
+
+    def test_normal_uninstall_closes_steam_before_game_and_vdf_mutations(self):
+        install_check = TEXT.index('if [ ! -d "$INSTALL_DIR" ]; then')
+        close_call = TEXT.index("\nclose_steam\n", install_check)
+        game_cleanup = TEXT.index('info "Restoring non-Steam (My Own) game executables..."', close_call)
+        vdf_cleanup = TEXT.index('info "Removing DeckOps VDF edits using edit ledger', close_call)
+        self.assertLess(close_call, game_cleanup)
+        self.assertLess(close_call, vdf_cleanup)
 
     def test_guarded_cleanup_locations(self):
         self.assertIn('[[ "$appid" = 42690 || "$appid" = 42750 ]]', TEXT)

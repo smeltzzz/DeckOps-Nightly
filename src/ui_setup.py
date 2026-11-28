@@ -82,6 +82,8 @@ class SetupFlowScreen(QWidget):
         self._has_entered = False
         self._scrolls = {}
         self._primary = {}      # section -> its first choice, focused when the step shows
+        self._choice_buttons = {}  # section -> choice key -> checkable button
+        self._selected_resolution = None
 
         main_lay = QVBoxLayout(self)
         self._main_lay = main_lay
@@ -168,7 +170,7 @@ class SetupFlowScreen(QWidget):
             if index == 3:
                 lay.addLayout(os_row)
                 os_row = QHBoxLayout(); os_row.setSpacing(10)
-            b = _btn(label, C_IW, h=48)
+            b = self._choice_button("_os_section", os_key, label, C_IW, h=48)
             b.clicked.connect(lambda checked, k=os_key: self._pick_os(k))
             os_row.addWidget(b)
             self._primary.setdefault("_os_section", b)
@@ -187,10 +189,10 @@ class SetupFlowScreen(QWidget):
         ml.addWidget(_lbl("Which device do you have?", 15, C_TEXT))
         ml.addSpacing(12)
         mrow = QHBoxLayout(); mrow.setSpacing(20)
-        lcd_btn  = _btn("Steam Deck LCD",  C_IW, h=56)
-        oled_btn = _btn("Steam Deck OLED", C_IW, h=56)
-        sm_btn   = _btn("Steam Machine",   C_IW, h=56)
-        other_btn = _btn("Other Device",   C_TREY, h=56)
+        lcd_btn  = self._choice_button("_model_section", "sd_lcd", "Steam Deck LCD", C_IW, h=56)
+        oled_btn = self._choice_button("_model_section", "sd_oled", "Steam Deck OLED", C_IW, h=56)
+        sm_btn   = self._choice_button("_model_section", "steam_machine", "Steam Machine", C_IW, h=56)
+        other_btn = self._choice_button("_model_section", "other_device", "Other Device", C_TREY, h=56)
         lcd_btn.clicked.connect(lambda: self._pick_device("sd_lcd"))
         oled_btn.clicked.connect(lambda: self._pick_device("sd_oled"))
         sm_btn.clicked.connect(lambda: self._pick_device("steam_machine"))
@@ -223,7 +225,7 @@ class SetupFlowScreen(QWidget):
         col_lenovo = QVBoxLayout(); col_lenovo.setSpacing(10)
         col_lenovo.addWidget(_lbl("Lenovo", 12, C_TREY, bold=True))
         for dev_key in ("legion_go", "legion_go_s", "legion_go_2"):
-            b = _btn(DEVICES[dev_key]["label"], C_DARK_BTN, h=48)
+            b = self._choice_button("_device_section", dev_key, DEVICES[dev_key]["label"], C_DARK_BTN, h=48)
             b.clicked.connect(lambda checked, k=dev_key: self._pick_device(k))
             col_lenovo.addWidget(b)
             self._primary.setdefault("_device_section", b)
@@ -233,7 +235,7 @@ class SetupFlowScreen(QWidget):
         col_asus = QVBoxLayout(); col_asus.setSpacing(10)
         col_asus.addWidget(_lbl("ASUS", 12, C_TREY, bold=True))
         for dev_key in ("rog_ally", "rog_ally_x", "xbox_ally_x"):
-            b = _btn(DEVICES[dev_key]["label"], C_DARK_BTN, h=48)
+            b = self._choice_button("_device_section", dev_key, DEVICES[dev_key]["label"], C_DARK_BTN, h=48)
             b.clicked.connect(lambda checked, k=dev_key: self._pick_device(k))
             col_asus.addWidget(b)
         dev_cols.addLayout(col_asus)
@@ -241,20 +243,20 @@ class SetupFlowScreen(QWidget):
         # Right column: MSI + PC
         col_right = QVBoxLayout(); col_right.setSpacing(10)
         col_right.addWidget(_lbl("MSI", 12, C_TREY, bold=True))
-        msi_btn = _btn(DEVICES["msi_claw_8"]["label"], C_DARK_BTN, h=48)
+        msi_btn = self._choice_button("_device_section", "msi_claw_8", DEVICES["msi_claw_8"]["label"], C_DARK_BTN, h=48)
         msi_btn.clicked.connect(lambda: self._pick_device("msi_claw_8"))
         col_right.addWidget(msi_btn)
         col_right.addSpacing(10)
         col_right.addWidget(_lbl("Retroid", 12, C_TREY, bold=True))
-        rp6_btn = _btn(DEVICES["rp6"]["label"], C_DARK_BTN, h=48)
+        rp6_btn = self._choice_button("_device_section", "rp6", DEVICES["rp6"]["label"], C_DARK_BTN, h=48)
         rp6_btn.clicked.connect(lambda: self._pick_device("rp6"))
         col_right.addWidget(rp6_btn)
         col_right.addSpacing(10)
         col_right.addWidget(_lbl("Other", 12, C_TREY, bold=True))
-        handheld_btn = _btn("Other handheld", C_DARK_BTN, h=48)
+        handheld_btn = self._choice_button("_device_section", "other_handheld", "Other handheld", C_DARK_BTN, h=48)
         handheld_btn.clicked.connect(lambda: self._pick_device("other_handheld"))
         col_right.addWidget(handheld_btn)
-        pc_btn = _btn("Desktop / laptop PC", C_DARK_BTN, h=48)
+        pc_btn = self._choice_button("_device_section", "general_pc", "Desktop / laptop PC", C_DARK_BTN, h=48)
         pc_btn.clicked.connect(lambda: self._pick_device("general_pc"))
         col_right.addWidget(pc_btn)
         # Two columns fit an 800px window; the remaining devices follow below
@@ -317,7 +319,7 @@ class SetupFlowScreen(QWidget):
         col_1610 = QVBoxLayout(); col_1610.setSpacing(10)
         col_1610.addWidget(_lbl("16:10", 13, C_IW, bold=True))
         for res_key, label in [("1280x800", "1280 x 800"), ("1920x1200", "1920 x 1200")]:
-            b = _btn(label, C_DARK_BTN, h=52)
+            b = self._choice_button("_resolution_section", res_key, label, C_DARK_BTN, h=52)
             b.clicked.connect(lambda checked, k=res_key: self._pick_resolution(k))
             col_1610.addWidget(b)
             self._primary.setdefault("_resolution_section", b)
@@ -326,14 +328,14 @@ class SetupFlowScreen(QWidget):
         col_169 = QVBoxLayout(); col_169.setSpacing(10)
         col_169.addWidget(_lbl("16:9", 13, C_IW, bold=True))
         for res_key, label in [("1280x720", "1280 x 720"), ("1920x1080", "1920 x 1080")]:
-            b = _btn(label, C_DARK_BTN, h=52)
+            b = self._choice_button("_resolution_section", res_key, label, C_DARK_BTN, h=52)
             b.clicked.connect(lambda checked, k=res_key: self._pick_resolution(k))
             col_169.addWidget(b)
         res_cols.addLayout(col_169)
 
         rl.addLayout(res_cols)
         rl.addSpacing(8)
-        own_res = _btn("Set in game", C_DARK_BTN, h=44)
+        own_res = self._choice_button("_resolution_section", "own", "Set in game", C_DARK_BTN, h=44)
         own_res.setAccessibleName("Set my own resolution in the game")
         own_res.setFixedWidth(200)
         own_res.clicked.connect(lambda: self._pick_resolution("own"))
@@ -355,8 +357,8 @@ class SetupFlowScreen(QWidget):
             13, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
         pl.addSpacing(12)
         prow = QHBoxLayout(); prow.setSpacing(20)
-        hh_btn = _btn("Handheld Only", C_DARK_BTN, h=56)
-        dk_btn = _btn("Also Docked",   C_DARK_BTN, h=56)
+        hh_btn = self._choice_button("_play_section", "handheld", "Handheld Only", C_DARK_BTN, h=56)
+        dk_btn = self._choice_button("_play_section", "docked", "Also Docked", C_DARK_BTN, h=56)
         hh_btn.clicked.connect(lambda: self._pick_play_mode("handheld"))
         dk_btn.clicked.connect(lambda: self._pick_play_mode("docked"))
         prow.addWidget(hh_btn); prow.addWidget(dk_btn)
@@ -388,6 +390,31 @@ class SetupFlowScreen(QWidget):
 
     # ── Section visibility helpers ────────────────────────────────────────
 
+    def _choice_button(self, section, key, text, color, h):
+        button = _btn(text, color, h=h)
+        button.setCheckable(True)
+        self._choice_buttons.setdefault(section, {})[key] = button
+        return button
+
+    def _sync_choice_state(self, section):
+        if section == "_os_section":
+            selected = self._selected_os
+        elif section == "_model_section":
+            dev = DEVICES.get(self._selected_device, {})
+            model = dev.get("deck_model")
+            selected = self._selected_device if model in ("lcd", "oled", "steam_machine") else (
+                "other_device" if self._selected_device else None)
+        elif section == "_device_section":
+            selected = self._selected_device
+        elif section == "_play_section":
+            selected = cfg.load().get("play_mode")
+        elif section == "_resolution_section":
+            selected = self._selected_resolution
+        else:
+            selected = None
+        for key, button in self._choice_buttons.get(section, {}).items():
+            button.setChecked(key == selected)
+
     def _register_step(self, name):
         area = QScrollArea(self)
         _no_focus_scroll(area)
@@ -406,6 +433,7 @@ class SetupFlowScreen(QWidget):
     def _show(self, section_name):
         self._hide_all()
         self._current_section = section_name
+        self._sync_choice_state(section_name)
         area = self._scrolls[section_name]
         getattr(self, section_name).show()
         area.show()
@@ -443,6 +471,7 @@ class SetupFlowScreen(QWidget):
         """Clear wizard-local choices after a settings reset (not on normal Back)."""
         self._selected_os = None
         self._selected_device = None
+        self._selected_resolution = None
         self._is_general_pc = False
         self._is_steam_machine = False
         self._autodetected = False
@@ -588,6 +617,7 @@ class SetupFlowScreen(QWidget):
             self._show("_play_section")
 
     def _pick_resolution(self, resolution):
+        self._selected_resolution = resolution
         if self._choosing_native_resolution:
             cfg.set_other_device(resolution)
             self._show("_play_section")

@@ -34,8 +34,9 @@ def _music_block():
 class InstallDownloadTests(unittest.TestCase):
     def test_archive_download_gives_up_on_a_dead_connection(self):
         text = _text("install.sh")
-        line = next(i for i, l in enumerate(text.splitlines()) if "curl -fL --progress-bar" in l)
-        call = " ".join(text.splitlines()[line:line + 3])
+        lines = text.splitlines()
+        line = next(i for i, l in enumerate(lines) if "/archive/$INITIAL_SHA.zip" in l)
+        call = " ".join(lines[line - 2:line + 1])
         # Without these a dead Wi-Fi link froze the installer for good
         self.assertIn("--connect-timeout", call)
         self.assertIn("--speed-limit", call)

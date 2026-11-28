@@ -390,6 +390,38 @@ class DialogAndLabelTests(_Base):
         screen._toggle_details()
         self.assertEqual(screen.details_btn.accessibleName(), "Show details")
 
+    def test_install_progress_and_folder_dialog_are_accessible_and_screen_fitted(self):
+        install = self.install()
+        self.assertEqual(install.bar.accessibleName(), "Installation progress")
+        self.assertEqual(install.bar.accessibleDescription(), "Progress through game installation")
+
+        selection = self.selection()
+        created = []
+
+        class _CaptureDialog(QFileDialog):
+            def __init__(dialog, *args):
+                super().__init__(*args)
+                created.append(dialog)
+
+        with patch.object(selection, "_removable_mounts", return_value=[]), \
+             patch.object(ui_install, "QFileDialog", _CaptureDialog), \
+             patch.object(_CaptureDialog, "exec", return_value=0):
+            selection._pick_folder()
+        geometry = (selection.screen() or QApplication.primaryScreen()).availableGeometry()
+        self.assertEqual(len(created), 1)
+        self.assertLessEqual(created[0].width(), geometry.width())
+        self.assertLessEqual(created[0].height(), geometry.height())
+
+    def test_library_card_actions_include_the_game_in_the_accessible_name(self):
+        gd = next(game for game in uc.ALL_GAMES if "cod4mp" in game["keys"])
+        card = ui_manage.ManagementCard(
+            gd, {"cod4mp": {"source": "steam", "client": "cod4r"}},
+            lambda *_a: None, lambda *_a: None)
+        self.addCleanup(card.close)
+        self.assertIn("Modern Warfare 1", card._buttons[0].accessibleName())
+        self.assertIn("Set Up", card._buttons[0].accessibleName())
+        self.assertIn("Set up only", card._buttons[0].accessibleDescription())
+
     def test_update_notice_and_self_update_states_keep_accessible_names_current(self):
         library = self.management()
         library._on_startup_update_check(True)

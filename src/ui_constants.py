@@ -60,11 +60,17 @@ def _log_to_file(text: str):
 
 
 def _copy_log_to_clipboard(status_widget=None):
-    """Read the last 200 lines of install.log and copy to clipboard."""
-    from depot_downgrade import copy_to_clipboard
+    """Copy up to 200 recent log lines and recent errors from a bounded tail."""
     try:
-        with open(LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+        limit = 1024 * 1024
+        with open(LOG_PATH, "rb") as f:
+            start = max(0, f.seek(0, os.SEEK_END) - limit)
+            f.seek(start)
+            data = f.read(limit)
+        if start:
+            # The first line can start mid-message or mid-UTF-8 character.
+            data = data.partition(b"\n")[2] or data
+        lines = data.decode("utf-8", errors="replace").splitlines(keepends=True)
         # An early failure in a long install scrolls out of the tail
         errs = [l for l in lines[:-200] if "  ERROR  " in l or "✗" in l][-50:]
         tail = "".join(lines[-200:])
@@ -77,6 +83,7 @@ def _copy_log_to_clipboard(status_widget=None):
         if app is not None:
             app.clipboard().setText(tail)
         try:
+            from depot_downgrade import copy_to_clipboard
             copy_to_clipboard(tail)
         except Exception:
             if app is None:
@@ -410,6 +417,7 @@ def _button_style(color):
         "border-radius:8px;padding:0 18px;}"
         f"QPushButton:hover{{border-color:{C_DIM};}}"
         f"QPushButton:focus{{border:{FOCUS_RING_W}px solid {C_FOCUS};}}"
+        f"QPushButton:checked{{border:{FOCUS_RING_W}px solid {C_FOCUS};}}"
         f"QPushButton:pressed{{background:{C_SURFACE};color:{C_TEXT};}}"
         f"QPushButton:disabled{{background:{C_CARD};color:{C_DIM};border-color:{C_LINE};}}"
     )

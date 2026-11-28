@@ -508,7 +508,15 @@ class SetupScreen(QWidget):
         # Qt's own dialog honors custom sidebar entries; the KDE/portal one ignores them
         dlg.setOptions(QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks | QFileDialog.Option.DontUseNativeDialog)
         dlg.setSidebarUrls([QUrl.fromLocalFile(home)] + [QUrl.fromLocalFile(m) for m in mounts])
-        dlg.resize(1000, 600)
+        screen = self.screen() or QApplication.primaryScreen()
+        geometry = screen.availableGeometry() if screen else None
+        if geometry is not None:
+            width = max(320, min(1000, geometry.width() - 32))
+            height = max(240, min(600, geometry.height() - 32))
+            dlg.setMaximumSize(geometry.size())
+        else:
+            width, height = 800, 500
+        dlg.resize(width, height)
         if not dlg.exec():
             return
         folder = dlg.selectedFiles()[0] if dlg.selectedFiles() else ""
@@ -789,6 +797,8 @@ class _BaseInstallScreen(QWidget):
         clay = QVBoxLayout(content); clay.setContentsMargins(20,10,20,12); clay.setSpacing(6)
         self.cur = _lbl("Preparing...", 16, C_TEXT); clay.addWidget(self.cur)
         self.bar = QProgressBar(); self.bar.setMaximum(100); self.bar.setTextVisible(False)
+        self.bar.setAccessibleName("Installation progress")
+        self.bar.setAccessibleDescription("Progress through game installation")
         self.bar.setFixedHeight(22)
         bw = QHBoxLayout(); bw.addWidget(self.bar)
         clay.addLayout(bw)
@@ -1950,7 +1960,9 @@ class _BaseInstallScreen(QWidget):
             if self.offline_mode is not None:
                 cfg.set_offline_mode(self.offline_mode)
             _log_to_file(f"Offline Mode: {'on' if cfg.get_offline_mode() else 'off'}")
-            self._run_inner()
+            from wrapper import steam_app_settings_commit
+            with steam_app_settings_commit():
+                self._run_inner()
         except _SteamStillRunning:
             # Games the earlier phases (CoD4) already marked ok never got their
             # Steam-side setup; leaving them "ready" with no Retry button would

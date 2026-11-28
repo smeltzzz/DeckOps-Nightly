@@ -1911,6 +1911,8 @@ _LAUNCHER_SH_REL = os.path.join("assets", "LAN", "launcher_offline.sh")
 # Path to the Windows exe — kept for appid migration (old shortcut pointed
 # at the exe directly; new shortcut points at the shell script).
 _LAUNCHER_EXE_REL = os.path.join("assets", "LAN", "DeckOps_Offline.exe")
+# Publish the Steam entry point last. It expects the matching EXE and LAN runner.
+_LAUNCHER_BUNDLE = ("DeckOps_Offline.exe", "lan_server.sh", "launcher_offline.sh")
 
 # Custom DeckOps Plutonium launcher artwork. Hosted in the repo so updates
 # ship with the source. _download_artwork below always re-downloads on
@@ -1962,40 +1964,123 @@ def _launcher_launch_opts(shortcut_appid: int) -> str:
     return ""
 
 
+def _launcher_file_usable(path):
+    return (not os.path.islink(path) and os.path.isfile(path) and os.path.getsize(path) > 0
+            and (not path.endswith(".sh") or os.name != "posix" or os.access(path, os.X_OK)))
+
+
+def _launcher_blob_ids(ref):
+    import json
+    import urllib.request
+    from identity import GITHUB_USER, GITHUB_REPO
+
+    api = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/contents/assets/LAN?ref={ref}"
+    request = urllib.request.Request(api, headers={"User-Agent": "DeckOps"})
+    with urllib.request.urlopen(request, timeout=15) as r:
+        entries = json.load(r)
+    if not isinstance(entries, list):
+        raise ValueError("invalid launcher file listing")
+    want = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("name") not in _LAUNCHER_BUNDLE:
+            continue
+        name, sha = entry["name"], entry.get("sha")
+        if name in want or entry.get("type") != "file" or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError(f"invalid launcher file entry: {name}")
+        want[name] = sha
+    missing = [name for name in _LAUNCHER_BUNDLE if name not in want]
+    if missing:
+        raise ValueError(f"incomplete launcher bundle on GitHub: {', '.join(missing)}")
+    return want
+
+
 def repair_launcher_files(prog=lambda m: None):
-    """Re-download the Offline launcher's files that differ from the user's DeckOps
-    version on GitHub. An update only fetches files changed since the last one, so a
-    copy cut off by a dropped download stays broken until a reinstall."""
-    import json, urllib.request
+    """Verify the complete Offline Launcher bundle against the installed DeckOps commit.
+
+    Steam is closed by the caller. Serialize with DeckOps updates, stage and verify
+    replacements before publishing, and roll back if a per-file replace fails.
+    Return False only when verification was unavailable and the local bundle still
+    looks usable; never claim an incomplete local bundle was repaired.
+    """
+    import tempfile
     from identity import GITHUB_USER, GITHUB_REPO
     from steam_common import git_blob_sha
-    try:
-        with open(os.path.join(INSTALL_DIR, "VERSION")) as f:
-            ref = f.read().strip() or "main"
-    except OSError:
-        ref = "main"
-    api = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/contents/assets/LAN?ref={ref}"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(api, headers={"User-Agent": "DeckOps"}), timeout=15) as r:
-            want = {e["name"]: e["sha"] for e in json.load(r) if e.get("type") == "file"}
-    except Exception as ex:
-        prog(f"  ⚠ Could not check the launcher files: {ex}")
-        return False
-    for name in ("DeckOps_Offline.exe", "launcher_offline.sh", "lan_server.sh"):
-        path = os.path.join(INSTALL_DIR, "assets", "LAN", name)
-        if name not in want or (os.path.isfile(path) and git_blob_sha(path) == want[name]):
-            continue
-        prog(f"  Downloading {name}...")
-        new = path + ".new"
-        download(f"https://raw.githubusercontent.com/{GITHUB_USER}/{GITHUB_REPO}/{ref}/assets/LAN/{name}",
-                 new, headers={"User-Agent": "DeckOps"})
-        if git_blob_sha(new) != want[name]:
-            os.remove(new)
-            raise IOError(f"{name} download does not match GitHub")
-        if name.endswith(".sh"):
-            os.chmod(new, 0o755)
-        os.replace(new, path)
-        prog(f"  ✓ {name} replaced")
+    from update_manifest import update_lock
+
+    assets = os.path.join(INSTALL_DIR, "assets")
+    folder = os.path.join(assets, "LAN")
+    paths = {name: os.path.join(folder, name) for name in _LAUNCHER_BUNDLE}
+    with update_lock(INSTALL_DIR):
+        if os.path.lexists(os.path.join(INSTALL_DIR, ".update", "transaction.json")):
+            raise RuntimeError("Open DeckOps again to recover the interrupted update before repairing the launcher")
+        if os.path.islink(assets) or os.path.islink(folder):
+            raise OSError("Cannot repair launcher files in a symlinked asset directory")
+        try:
+            with open(os.path.join(INSTALL_DIR, "VERSION")) as f:
+                ref = f.read().strip()
+            # A moving branch could replace the launcher with files that do not
+            # match the installed Python code, even if each download verifies.
+            if not re.fullmatch(r"[0-9a-f]{40}", ref):
+                raise ValueError("VERSION does not contain an installed commit SHA")
+            want = _launcher_blob_ids(ref)
+        except (OSError, ValueError) as ex:
+            prog(f"  ⚠ Could not check the launcher files: {ex}")
+            missing = [name for name, path in paths.items() if not _launcher_file_usable(path)]
+            if missing:
+                raise OSError(f"Cannot repair incomplete launcher bundle: {', '.join(missing)}") from ex
+            return False
+
+        matches = {}
+        for name, path in paths.items():
+            if os.path.lexists(path) and not (os.path.islink(path) or os.path.isfile(path)):
+                raise OSError(f"Launcher path is not a file: {path}")
+            matches[name] = (not os.path.islink(path) and os.path.isfile(path)
+                             and git_blob_sha(path) == want[name])
+        changes = [name for name, path in paths.items() if not matches[name] or not _launcher_file_usable(path)]
+        if not changes:
+            return True
+
+        os.makedirs(folder, exist_ok=True)
+        stage = tempfile.mkdtemp(prefix=".launcher-repair-", dir=folder)
+        committed = []
+        backups = {}
+        restore_failed = False
+        try:
+            for name in changes:
+                path, new = paths[name], os.path.join(stage, name)
+                if matches[name]:
+                    shutil.copy2(path, new)  # Correct the script mode without another download.
+                else:
+                    prog(f"  Downloading {name}...")
+                    url = f"https://raw.githubusercontent.com/{GITHUB_USER}/{GITHUB_REPO}/{ref}/assets/LAN/{name}"
+                    download(url, new, headers={"User-Agent": "DeckOps"}, digest=f"gitblob:{want[name]}")
+                if name.endswith(".sh"):
+                    os.chmod(new, 0o755)
+                if not _launcher_file_usable(new) or git_blob_sha(new) != want[name]:
+                    raise OSError(f"{name} does not match the launcher bundle on GitHub")
+                if os.path.lexists(path):
+                    backups[name] = new + ".old"
+                    shutil.copy2(path, backups[name], follow_symlinks=False)
+
+            for name in changes:
+                os.replace(os.path.join(stage, name), paths[name])
+                committed.append(name)
+        except BaseException:
+            for name in reversed(committed):
+                try:
+                    if name in backups:
+                        os.replace(backups[name], paths[name])
+                    else:
+                        os.unlink(paths[name])
+                except OSError:
+                    restore_failed = True
+                    _log.error("Could not restore %s; launcher repair backups kept in %s",
+                               paths[name], stage, exc_info=True)
+            raise
+        finally:
+            if not restore_failed:
+                shutil.rmtree(stage, ignore_errors=True)
+        prog("  ✓ Offline launcher bundle verified and repaired")
     return True
 
 

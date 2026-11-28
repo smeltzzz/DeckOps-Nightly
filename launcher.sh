@@ -137,7 +137,12 @@ LOCK_FILE="$INSTALL_DIR/.deckops_update.lock"
 take_update_lock() {
     $UPDATE_LOCKED && return 0
     command -v flock >/dev/null 2>&1 || return 0
-    if { exec 9> "$LOCK_FILE"; } 2>/dev/null || { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
+    if [ -L "$LOCK_FILE" ] || { [ -e "$LOCK_FILE" ] && \
+         { [ ! -f "$LOCK_FILE" ] || [ "$(stat -c %h -- "$LOCK_FILE" 2>/dev/null)" != 1 ]; }; }; then
+        echo "DeckOps: refusing unsafe update lock path: $LOCK_FILE" >&2
+        return 1
+    fi
+    if { exec 9>> "$LOCK_FILE"; } 2>/dev/null || { exec 9< "$LOCK_FILE"; } 2>/dev/null; then
         if ! flock -n 9; then
             exec 9>&-
             return 1
@@ -178,10 +183,14 @@ deckops_running() {
 # update lock. Fails only when the journal is there and could not be undone.
 ROLLED_BACK=false
 recover_interrupted_update() {
+    [ ! -L "$UPDATE_DIR" ] && [ ! -L "$UPDATE_DIR/transaction.json" ] || return 1
     [ -f "$UPDATE_DIR/transaction.json" ] || return 0
-    local script="$INSTALL_DIR/src/update_manifest.py"
-    [ -f "$script" ] || script="$UPDATE_DIR/files/src/update_manifest.py"
-    if [ ! -f "$script" ] || ! python3 "$script" recover "$INSTALL_DIR"; then
+    # Full refreshes keep the independently checked verifier beside the
+    # journal, even if the installed helper was missing before the update.
+    local script="$UPDATE_DIR/verifier.py"
+    [ -f "$script" ] || script="$INSTALL_DIR/src/update_manifest.py"
+    [ -f "$script" ] || script="$UPDATE_DIR/rollback/src/update_manifest.py"
+    if [ ! -f "$script" ] || ! python3 -I "$script" recover "$INSTALL_DIR"; then
         return 1
     fi
     ROLLED_BACK=true
@@ -205,6 +214,36 @@ if $ROLLED_BACK; then
     zenity --info --title="$APP_TITLE" \
         --text="An interrupted update was rolled back. Your previous DeckOps version is ready; you can retry the update later." 2>/dev/null
 fi
+
+# Keep this small bootstrap check in sync with install.sh. The verifier comes
+# from a separate commit-pinned raw download, not from the ZIP it is checking.
+# Check its blob against GitHub's tree before running it. This is repository/HTTPS
+# trust, not signature verification.
+fetch_archive_verifier() {
+    local sha="$1" dir="$2"
+    curl -q -sf --proto '=https' --max-time 20 \
+        "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${sha}?recursive=1" \
+        -o "$dir/tree.json" && \
+    curl -q -sf --proto '=https' --max-time 20 \
+        "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$sha/src/update_manifest.py" \
+        -o "$dir/verifier.py" && \
+    python3 -I - "$dir/tree.json" "$dir/verifier.py" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+
+try:
+    tree = json.loads(Path(sys.argv[1]).read_bytes())
+    matches = [entry for entry in tree["tree"] if entry["path"] == "src/update_manifest.py"]
+    code = Path(sys.argv[2]).read_bytes()
+    blob = hashlib.sha1(b"blob %d\0" % len(code) + code).hexdigest()
+    valid = (tree["truncated"] is False and len(matches) == 1 and matches[0]["type"] == "blob"
+             and matches[0]["mode"] in ("100644", "100755") and matches[0]["sha"] == blob)
+except (OSError, ValueError, KeyError, TypeError):
+    valid = False
+if not valid:
+    sys.exit("DeckOps: could not authenticate the archive verifier against GitHub's tree.")
+PY
+}
 
 # ── Update check ──────────────────────────────────────────────────────────────
 # Stage and apply the update check_for_updates found. The caller holds the update
@@ -236,68 +275,27 @@ stage_and_apply_update() {
     fi
 
     # ── Download changed files to staging dir ─────────────────────────────
-    rm -rf "$UPDATE_DIR"
-    mkdir -p "$UPDATE_DIR"
+    if ! rm -rf "$UPDATE_DIR" || ! (umask 077; mkdir "$UPDATE_DIR"); then
+        UPDATE_RESULT="download"
+        return
+    fi
 
     local FAILED=0
 
     if [ "$LOCAL_SHA" = "0" ]; then
-        # No compare available — download full repo zip
-        local TMPZIP
-        TMPZIP="$(mktemp /tmp/deckops_update_XXXXXX.zip)"
-        # The commit itself, not main: it is the version recorded below
-        # -f: an HTTP error must fail here, not be saved as the "zip"
-        # A fixed 120 s cap failed every time on a slow connection (the archive is tens
-        # of MB). Give up on a stalled transfer instead: under 1 KB/s for 30 s.
-        curl -fsL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 1800 \
-            "https://github.com/$GITHUB_USER/$GITHUB_REPO/archive/$REMOTE_SHA.zip" \
-            -o "$TMPZIP"
-
-        if [ $? -ne 0 ]; then
-            rm -f "$TMPZIP"
+        # Even a legacy installation with no local verifier needs a pinned,
+        # verified archive. Never fall back to executing code from the ZIP.
+        local TMPZIP="$UPDATE_DIR/archive.zip"
+        if ! fetch_archive_verifier "$REMOTE_SHA" "$UPDATE_DIR" || \
+           ! curl -q -fsL --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 1800 \
+                "https://github.com/$GITHUB_USER/$GITHUB_REPO/archive/$REMOTE_SHA.zip" -o "$TMPZIP" || \
+           ! python3 -I "$UPDATE_DIR/verifier.py" extract-verified "$TMPZIP" "$UPDATE_DIR/files" < "$UPDATE_DIR/tree.json"; then
             rm -rf "$UPDATE_DIR"
             UPDATE_RESULT="download"
             return
         fi
-
-        local TMPDIR_EXTRACT
-        TMPDIR_EXTRACT="$(mktemp -d /tmp/deckops_extract_XXXXXX)"
-        # A zip that won't open must not fall through to "update complete"
-        # and a new VERSION with nothing installed.
-        if ! unzip -qq "$TMPZIP" -d "$TMPDIR_EXTRACT"; then
-            rm -f "$TMPZIP"
-            rm -rf "$TMPDIR_EXTRACT" "$UPDATE_DIR"
-            UPDATE_RESULT="download"
-            return
-        fi
         rm -f "$TMPZIP"
-
-        local EXTRACTED
-        EXTRACTED=$(find "$TMPDIR_EXTRACT" -maxdepth 1 -mindepth 1 -type d | head -1)
-        [ -z "$EXTRACTED" ] && EXTRACTED="$TMPDIR_EXTRACT"
-
-        # Check the archive file by file against GitHub's tree for the same
-        # commit, as the partial update does. Only the installed (trusted)
-        # checker is used; if the tree can't be fetched, HTTPS is relied on.
-        local VERIFIER="$INSTALL_DIR/src/update_manifest.py"
-        local TREE_JSON="$UPDATE_DIR/tree.json"
-        if [ -f "$VERIFIER" ] && grep -q "verify-tree" "$VERIFIER" && \
-           curl -sf --max-time 20 \
-                "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${REMOTE_SHA}?recursive=1" \
-                -o "$TREE_JSON"; then
-            if ! python3 "$VERIFIER" verify-tree "$EXTRACTED" < "$TREE_JSON"; then
-                rm -rf "$TMPDIR_EXTRACT" "$UPDATE_DIR"
-                UPDATE_RESULT="download"
-                return
-            fi
-        else
-            echo "DeckOps: could not verify the update archive against GitHub; relying on HTTPS." >&2
-        fi
-        rm -f "$TREE_JSON"
-
-        mkdir -p "$UPDATE_DIR/files"
-        cp -r "$EXTRACTED"/. "$UPDATE_DIR/files"/ || FAILED=1
-        rm -rf "$TMPDIR_EXTRACT"
     else
         # The comparison identifies deletions explicitly. A raw-file 404 is a
         # failed download, never evidence that a local file should be deleted.
@@ -333,7 +331,7 @@ stage_and_apply_update() {
     # Both a full archive and a partial update back up every replaced file
     # before writing a journal. If the process dies, the next launch rolls
     # back before reading VERSION or running any updated Python code.
-    local APPLY_SCRIPT="$UPDATE_DIR/files/src/update_manifest.py"
+    local APPLY_SCRIPT="$UPDATE_DIR/verifier.py"
     local CHANGES="full"
     local APPLY_EXTRA=()
     if [ "$LOCAL_SHA" != "0" ]; then
@@ -359,15 +357,12 @@ stage_and_apply_update() {
         APPLY_EXTRA=("$PREVIOUS_FILES")
     fi
     if [ ! -f "$APPLY_SCRIPT" ] || \
-       ! python3 "$APPLY_SCRIPT" apply "$INSTALL_DIR" "$UPDATE_DIR/files" "$REMOTE_SHA" "$CHANGES" "${APPLY_EXTRA[@]}"; then
+       ! python3 -I "$APPLY_SCRIPT" apply "$INSTALL_DIR" "$UPDATE_DIR/files" "$REMOTE_SHA" "$CHANGES" "${APPLY_EXTRA[@]}"; then
         # A journal left behind means the update stopped part way (the apply
         # process was killed, or its own rollback failed). Roll back now, the
         # same way the next launch would, and say what actually happened.
         if [ -f "$UPDATE_DIR/transaction.json" ]; then
-            local RECOVER="$INSTALL_DIR/src/update_manifest.py"
-            [ -f "$RECOVER" ] || RECOVER="$UPDATE_DIR/files/src/update_manifest.py"
-            if [ -f "$RECOVER" ] && python3 "$RECOVER" recover "$INSTALL_DIR" \
-               && [ ! -f "$UPDATE_DIR/transaction.json" ]; then
+            if recover_interrupted_update && [ ! -f "$UPDATE_DIR/transaction.json" ]; then
                 rm -rf "$UPDATE_DIR"
                 UPDATE_RESULT="restored"
                 return
@@ -412,9 +407,9 @@ check_for_updates() {
     local PREVIOUS_SHA="$LOCAL_SHA" PREVIOUS_FILES="none"
 
     # Fetch latest commit SHA from GitHub API (unauthenticated, 60 req/hr)
-    REMOTE_SHA=$(curl -sf --max-time 10 \
+    REMOTE_SHA=$(set -o pipefail; curl -q -sf --proto '=https' --max-time 10 \
         "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/commits/main" \
-        | grep -m1 '"sha"' | cut -d'"' -f4)
+        | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["sha"])' 2>/dev/null) || return 0
 
     # If fetch failed or same version, skip
     [[ "$REMOTE_SHA" =~ ^[0-9a-f]{40}$ ]] || return 0
