@@ -39,7 +39,8 @@ There is no CI, pre-commit, or formatter config. Run the two checks above before
 ## Tests and data safety
 
 - Modules are flat, not a package; tests insert `src/` on `sys.path`. Follow the existing `unittest` style.
-- Qt tests set `QT_QPA_PLATFORM=offscreen` and skip if PyQt is unavailable. Reuse one `QApplication` per run, as existing tests do.
+- Qt tests set `QT_QPA_PLATFORM=offscreen` and skip if PyQt is unavailable. Reuse one `QApplication` per run, as existing tests do. `tests/conftest.py` closes leftover top-level widgets after each test and hard-exits after reporting, to avoid Windows PyQt teardown crashes; don't remove those hooks.
+- Ruff ignores `F403`/`F405` because `qt.py` star-imports PyQt, so it won't catch undefined Qt names. Exercise UI changes with a Qt test.
 - Never point tests at the real `~/DeckOps-Nightly`, real Steam `userdata`, or real game installs. Use `tempfile`, patched `cfg`, and temporary HOME/Steam roots like the existing tests.
 - `tests/test_reliability.py` is the main safety net for update, repair, and partial-failure behavior.
 - `tests/test_uninstall_safety.py` executes the Python embedded in `deckops_uninstall.sh`; keep those embedded blocks valid if editing the uninstaller.
