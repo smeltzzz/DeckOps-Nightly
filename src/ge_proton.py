@@ -285,6 +285,12 @@ def _safe_extractall(tar: tarfile.TarFile, dest: str):
     filter where available (Python 3.12, backported to 3.11.4+), otherwise
     the same checks by hand: no absolute or ../ member names, no links
     pointing outside dest, no device files."""
+    # CVE-2025-4517/4138/4330 and CVE-2024-12718: unpatched builds of the
+    # "data" filter can be bypassed by hard links whose target walks up with
+    # "..". Python's advisory mitigation: refuse those before extracting.
+    for m in tar.getmembers():
+        if m.islnk() and os.pardir in m.linkname.replace("\\", "/").split("/"):
+            raise RuntimeError(f"unsafe link in GE-Proton archive: {m.name!r} -> {m.linkname!r}")
     if hasattr(tarfile, "data_filter"):
         tar.extractall(dest, filter="data")
         return
@@ -315,8 +321,10 @@ def _safe_extractall(tar: tarfile.TarFile, dest: str):
             raise RuntimeError(f"unsafe link in GE-Proton archive: {m.name!r} -> {m.linkname!r}")
         if m.issym():
             links.add(os.path.normpath(os.path.relpath(target, dest)))
-        if m.isdev():
+        if m.isdev() or m.isfifo() or m.ischr() or m.isblk():
             raise RuntimeError(f"device file in GE-Proton archive: {m.name!r}")
+        # Match the "data" filter: no setuid/setgid/sticky, no group/other write
+        m.mode &= 0o755
     tar.extractall(dest)
 
 
@@ -366,7 +374,7 @@ def _extract_atomically(tarball_path: str, dir_name: str,
         # multi-GB archive. Any failure falls back to the safe tarfile path.
         ok = False
         try:
-            r = subprocess.run(["tar", "--no-same-owner", "-xzf", tarball_path, "-C", staging],
+            r = subprocess.run(["tar", "--no-same-owner", "--no-same-permissions", "-xzf", tarball_path, "-C", staging],
                                capture_output=True, text=True, timeout=TAR_TIMEOUT)
             ok = r.returncode == 0
             if not ok:

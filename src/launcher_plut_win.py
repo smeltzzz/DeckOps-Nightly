@@ -809,7 +809,9 @@ class LauncherWindow(QWidget):
         root_lay.addWidget(self._starting, 1)
 
         self._status = QLabel("D-PAD / ARROWS  Navigate     A / ENTER  Launch     B / ESC  Exit     Y / M  Music")
-        self._status.setFont(_font(10, bold=True))
+        # 11 pt: the Deck minimum for body/status text (DeckOps' FONT_BODY)
+        self._status.setFont(_font(11, bold=True))
+        self._status.setAccessibleName("Controls")
         self._status.setWordWrap(True)
         self._status.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         self._status.setContentsMargins(20, 5, 20, 5)
@@ -877,6 +879,14 @@ class LauncherWindow(QWidget):
             return
 
         super().keyPressEvent(event)
+
+    def resizeEvent(self, event):
+        # A resize (fullscreen switch, Deck rotation) can push the focused row
+        # out of view; bring it back so the D-pad highlight stays on screen.
+        super().resizeEvent(event)
+        rows = getattr(self, "_focus_rows", None)
+        if rows and hasattr(self, "_rows_scroll"):
+            self._rows_scroll.ensureWidgetVisible(rows[self._row_idx], 0, 10)
 
     @pyqtSlot(int)
     def on_move_row(self, delta: int):

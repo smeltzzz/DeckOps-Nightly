@@ -276,6 +276,25 @@ stage_and_apply_update() {
         EXTRACTED=$(find "$TMPDIR_EXTRACT" -maxdepth 1 -mindepth 1 -type d | head -1)
         [ -z "$EXTRACTED" ] && EXTRACTED="$TMPDIR_EXTRACT"
 
+        # Check the archive file by file against GitHub's tree for the same
+        # commit, as the partial update does. Only the installed (trusted)
+        # checker is used; if the tree can't be fetched, HTTPS is relied on.
+        local VERIFIER="$INSTALL_DIR/src/update_manifest.py"
+        local TREE_JSON="$UPDATE_DIR/tree.json"
+        if [ -f "$VERIFIER" ] && grep -q "verify-tree" "$VERIFIER" && \
+           curl -sf --max-time 20 \
+                "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${REMOTE_SHA}?recursive=1" \
+                -o "$TREE_JSON"; then
+            if ! python3 "$VERIFIER" verify-tree "$EXTRACTED" < "$TREE_JSON"; then
+                rm -rf "$TMPDIR_EXTRACT" "$UPDATE_DIR"
+                UPDATE_RESULT="download"
+                return
+            fi
+        else
+            echo "DeckOps: could not verify the update archive against GitHub; relying on HTTPS." >&2
+        fi
+        rm -f "$TREE_JSON"
+
         mkdir -p "$UPDATE_DIR/files"
         cp -r "$EXTRACTED"/. "$UPDATE_DIR/files"/ || FAILED=1
         rm -rf "$TMPDIR_EXTRACT"
@@ -364,9 +383,11 @@ stage_and_apply_update() {
     rm -rf "$UPDATE_DIR"
 
     # Make scripts executable
-    chmod +x "$INSTALL_DIR/launcher.sh" 2>/dev/null
-    chmod +x "$INSTALL_DIR/deckops_uninstall.sh" 2>/dev/null
-    chmod +x "$INSTALL_DIR/install.sh" 2>/dev/null
+    local SCRIPT
+    for SCRIPT in launcher.sh deckops_uninstall.sh install.sh; do
+        chmod +x "$INSTALL_DIR/$SCRIPT" 2>/dev/null || \
+            echo "DeckOps: warning: could not make $SCRIPT executable (noexec mount?)" >&2
+    done
     UPDATE_RESULT="ok"
 }
 

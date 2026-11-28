@@ -261,6 +261,37 @@ def verify(path, sha):
     return h.hexdigest() == sha
 
 
+def verify_tree(root, data):
+    """Check an extracted full-repo archive against GitHub's git tree for the
+    same commit: every blob present with the right hash and nothing extra.
+    Returns a list of problems (empty when the archive matches)."""
+    tree = data.get("tree") if isinstance(data, dict) else None
+    if not isinstance(tree, list) or data.get("truncated"):
+        raise ValueError("incomplete GitHub file list")
+    problems = []
+    expected = set()
+    for e in tree:
+        if not isinstance(e, dict) or e.get("type") != "blob":
+            continue
+        rel, sha = e.get("path"), e.get("sha")
+        if not isinstance(rel, str) or not isinstance(sha, str):
+            continue
+        expected.add(rel)
+        target = Path(root, rel)
+        if e.get("mode") == "120000":       # symlink: archive form varies
+            continue
+        if not target.is_file():
+            problems.append(f"missing {rel}")
+        elif not verify(str(target), sha):
+            problems.append(f"changed {rel}")
+    for base, _, names in os.walk(root):
+        for name in names:
+            rel = Path(base, name).relative_to(root).as_posix()
+            if rel not in expected:
+                problems.append(f"unexpected {rel}")
+    return problems
+
+
 def _file(root, relative):
     """Reject symlinked parents and destinations, even for removed files."""
     path = Path(root)
@@ -488,6 +519,10 @@ if __name__ == "__main__":
                 listed = [line.rstrip("\n") for line in stream if line.strip()]
             for path in prune_obsolete(sys.argv[2], sys.argv[3], listed):
                 print(path)
+        elif len(sys.argv) == 3 and sys.argv[1] == "verify-tree":
+            problems = verify_tree(sys.argv[2], json.load(sys.stdin))
+            if problems:
+                raise ValueError("archive does not match GitHub: " + ", ".join(problems[:5]))
         elif sys.argv[1:2] == ["tree"] and len(sys.argv) == 2:
             for path in tree_paths(json.load(sys.stdin)):
                 print(path)

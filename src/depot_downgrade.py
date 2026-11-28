@@ -571,9 +571,8 @@ def copy_to_clipboard(text: str) -> bool:
 def _safe_extractall_zip(zf: zipfile.ZipFile, dest: str):
     """extractall that can't write outside dest.
 
-    The zip comes from a GitHub release and github_asset() returns no digest
-    for those assets yet, so it is the one download in this module that is
-    unverified. Same rule as ge_proton._safe_extractall: no absolute or ../../
+    The zip comes from a GitHub release, checked against GitHub's sha256 asset
+    digest when the API returns one. Same rule as ge_proton._safe_extractall: no absolute or ../../
     member names, no links pointing outside dest.
     """
     root = os.path.realpath(dest)
@@ -615,10 +614,13 @@ def ensure_depotdownloader(on_progress=None) -> str:
     try:
         from detect_hw import is_arm
         _dd_arch = "linux-arm64" if is_arm() else "linux-x64"
-        # Its releases carry no GitHub digest yet; download() checks one if they ever do
+        # GitHub computes a sha256 digest for every release asset uploaded since
+        # June 2025; download() verifies it whenever the API returns one.
         dl_url, digest = github_asset("SteamRE/DepotDownloader", f"{_dd_arch}.zip")
     except Exception as ex:
         raise RuntimeError(f"Failed to get DepotDownloader release: {ex}") from ex
+    if not digest:
+        _log.warning("DepotDownloader asset has no GitHub digest; downloading unverified")
 
     prog("Downloading DepotDownloader...")
     download(dl_url, zip_path, label="DepotDownloader", digest=digest)

@@ -29,7 +29,7 @@ from ui_constants import (
     go_to, get_screen,
     FONT_BODY, FONT_ACTION, BTN_MIN_H, LABELS,
     _no_focus_scroll, _scroll_area, _chain_focus, _focus_first,
-    _plain_marks,
+    _plain_marks, _a11y_id,
 )
 # _BaseInstallScreen has its own _mark(key, status) for result rows
 from ui_constants import _mark as _mark_html
@@ -82,7 +82,7 @@ class SetupScreen(QWidget):
         self.intro = _lbl(self._INTRO, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         intro_col.addWidget(self.intro)
         # Only while the list can actually scroll (a static hint was wrong when it couldn't)
-        self.scroll_hint = _lbl("Scroll for more games", 10, C_DIM,
+        self.scroll_hint = _lbl("Scroll for more games", FONT_BODY, C_DIM,
                                 align=Qt.AlignmentFlag.AlignLeft, wrap=False)
         self.scroll_hint.setVisible(False)
         intro_col.addWidget(self.scroll_hint)
@@ -125,11 +125,11 @@ class SetupScreen(QWidget):
         # QScrollArea otherwise forces this widget down to the viewport height,
         # compressing every game row below its minimum height under the app QSS.
         self._list.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        self._list.addWidget(_lbl("INFINITY WARD / SLEDGEHAMMER · TREYARCH", 10, C_DIM,
+        self._list.addWidget(_lbl("INFINITY WARD / SLEDGEHAMMER · TREYARCH", FONT_BODY, C_DIM,
                                   bold=True, align=Qt.AlignmentFlag.AlignLeft))
         self._extras = QWidget(); ex = QVBoxLayout(self._extras)
         ex.setContentsMargins(0,4,0,0); ex.setSpacing(6)
-        ex.addWidget(_lbl("OPTIONAL EXTRAS", 10, C_DIM, bold=True,
+        ex.addWidget(_lbl("OPTIONAL EXTRAS", FONT_BODY, C_DIM, bold=True,
                           align=Qt.AlignmentFlag.AlignLeft))
         self._tiles = QVBoxLayout(); self._tiles.setSpacing(6); ex.addLayout(self._tiles)
         self._list.addWidget(self._extras)
@@ -357,7 +357,7 @@ class SetupScreen(QWidget):
                          align=Qt.AlignmentFlag.AlignLeft)
             title.setAccessibleName(gd["base"])
             outer.addWidget(title)
-            outer.addWidget(_lbl(f"{source_text} · {_active_client(gd)}", 10, C_DIM,
+            outer.addWidget(_lbl(f"{source_text} · {_active_client(gd)}", FONT_BODY, C_DIM,
                                  align=Qt.AlignmentFlag.AlignLeft))
             modes = QHBoxLayout(); modes.setSpacing(12)
             for key in keys:
@@ -399,7 +399,7 @@ class SetupScreen(QWidget):
         # tooltip on a set-up mode is never seen: say it on screen once.
         if any(not cb.isEnabled() and cb.text().endswith("· set up") for cb, _g, _s in self._checks.values()):
             note = _lbl("Modes marked \u201cset up\u201d are done. To set one up again, use "
-                        "Game Options > Reinstall Game in the library.", 10, C_DIM,
+                        "Game Options > Reinstall Game in the library.", FONT_BODY, C_DIM,
                         align=Qt.AlignmentFlag.AlignLeft)
             note.setObjectName("setUpNote")
             self._add_row(None, note)
@@ -432,7 +432,7 @@ class SetupScreen(QWidget):
                 cb.setStyleSheet(f"QCheckBox{{color:{C_TEXT};background:transparent;}} "
                                  f"QCheckBox:disabled{{color:{C_DIM};}}")
                 v.addWidget(cb)
-            n = _lbl(f"{note} \u00b7 {missing}" if missing else note, 10, C_DIM, align=Qt.AlignmentFlag.AlignLeft); v.addWidget(n)
+            n = _lbl(f"{note} \u00b7 {missing}" if missing else note, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft); v.addWidget(n)
             if missing:
                 cb.setEnabled(False); self._tiles.addWidget(w)
                 return None
@@ -824,6 +824,11 @@ class _BaseInstallScreen(QWidget):
             f"border:2px solid {C_LINE};border-radius:8px;"
         )
         self.iw5_qr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # The QR art (image or block characters) means nothing to a screen reader
+        _a11y_id(self.iw5_qr_lbl, "install.mw3_qr")
+        self.iw5_qr_lbl.setAccessibleName("Steam sign-in QR code")
+        self.iw5_qr_lbl.setAccessibleDescription(
+            "Scan with the Steam mobile app: Steam Guard, Approve a sign-in.")
         qr_row = QHBoxLayout()
         qr_row.addStretch(); qr_row.addWidget(self.iw5_qr_lbl); qr_row.addStretch()
         qb.addLayout(qr_row)
@@ -834,6 +839,7 @@ class _BaseInstallScreen(QWidget):
         )
         qb.addWidget(self.iw5_qr_info)
         self.qr_skip_btn = _btn("Skip MW3", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        _a11y_id(self.qr_skip_btn, "install.mw3_qr_skip")
         self.qr_skip_btn.setAccessibleName("Skip MW3 and continue with the other games")
         self.qr_skip_btn.clicked.connect(self._skip_mw3_qr)
         qs = QHBoxLayout(); qs.addStretch(); qs.addWidget(self.qr_skip_btn); qs.addStretch()

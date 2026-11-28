@@ -134,6 +134,21 @@ rm "$TMPZIP"
 EXTRACTED=$(find "$TMPDIR_EXTRACT" -maxdepth 1 -mindepth 1 -type d | head -1)
 [ -z "$EXTRACTED" ] && EXTRACTED="$TMPDIR_EXTRACT"
 
+# A pinned archive is checked file by file against GitHub's tree for that
+# commit (catches a corrupted or altered download). Without the tree, HTTPS is relied on.
+if [ -n "$INITIAL_SHA" ]; then
+    TREE_JSON="$TMPDIR_EXTRACT.tree.json"
+    if curl -sf --max-time 20 \
+            "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${INITIAL_SHA}?recursive=1" \
+            -o "$TREE_JSON"; then
+        python3 "$EXTRACTED/src/update_manifest.py" verify-tree "$EXTRACTED" < "$TREE_JSON" \
+            || { rm -f "$TREE_JSON"; die "The downloaded archive does not match GitHub. Try the install again."; }
+    else
+        warn "Could not fetch GitHub's file list to verify the download; relying on HTTPS."
+    fi
+    rm -f "$TREE_JSON"
+fi
+
 mkdir -p "$INSTALL_DIR"
 
 # Hold the update lock while files are copied over the install. launcher.sh lets go of
@@ -200,7 +215,7 @@ fi
 rm -rf "$INSTALL_DIR/.update"
 rm -rf "$TMPDIR_EXTRACT"
 
-chmod +x "$ENTRY_POINT" 2>/dev/null || true
+chmod +x "$ENTRY_POINT" 2>/dev/null || warn "Could not make $ENTRY_POINT executable (noexec mount?)."
 success "DeckOps installed to $INSTALL_DIR"
 
 # ── step 3b: write build info ─────────────────────────────────────────────

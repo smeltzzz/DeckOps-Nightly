@@ -914,6 +914,18 @@ def _no_focus_scroll(sa):
     return sa
 
 
+def _a11y_id(widget, ident: str):
+    """Give widget a stable accessibility identifier (Qt 6.9+; older Qt and
+    PyQt5 have no such property and are left alone). Lets UI automation and
+    assistive tools find a control without depending on its visible text.
+    Returns widget."""
+    setter = getattr(widget, "setAccessibleIdentifier", None)
+    if setter is not None:
+        setter(ident)
+    widget.setObjectName(ident)
+    return widget
+
+
 def _scroll_area(widget=None, resizable=True):
     """QScrollArea factory: frameless, widgetResizable, no focus of its own."""
     sa = QScrollArea()

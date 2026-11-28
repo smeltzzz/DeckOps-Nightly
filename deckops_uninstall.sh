@@ -47,6 +47,7 @@ ask_no_default() {
 on_exit() {
     local rc=$?
     [ -z "$CLEAN_PY_HELPERS" ] || rm -rf "$CLEAN_PY_HELPERS"
+    [ -z "$LCD_APPIDS_FILE" ] || rm -f "$LCD_APPIDS_FILE"
     if [ "$rc" -ne 0 ]; then
         local msg="${LAST_WARN:-The uninstaller stopped before it finished.}"
         if command -v zenity >/dev/null 2>&1; then
@@ -786,7 +787,7 @@ fi
 # below that decide which shortcuts and game folders are DeckOps'. Those blocks cannot import from
 # src/ (it is already gone by now), so the helpers are written to a temp dir and
 # put on PYTHONPATH.
-DECKOPS_PY_HELPERS="$(mktemp -d)"
+DECKOPS_PY_HELPERS="$(mktemp -d)" || { LAST_WARN="Could not create a temporary folder."; exit 1; }
 # Removed by on_exit (the script's one EXIT trap)
 CLEAN_PY_HELPERS="$DECKOPS_PY_HELPERS"
 export PYTHONPATH="$DECKOPS_PY_HELPERS${PYTHONPATH:+:$PYTHONPATH}"
@@ -3885,7 +3886,7 @@ echo ""
 
 info "Scanning for DeckOps LCD shortcut appids..."
 
-LCD_APPIDS_FILE="$(mktemp)"
+LCD_APPIDS_FILE="$(mktemp)" || { LAST_WARN="Could not create a temporary file."; exit 1; }
 
 if [ -n "$STEAM_ROOT" ] && [ -d "$STEAM_ROOT/userdata" ]; then
 python3 - "$STEAM_ROOT" "$LCD_APPIDS_FILE" <<'PYEOF'

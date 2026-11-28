@@ -35,7 +35,7 @@ from ui_constants import (
     _set_audio_volume, _set_audio_enabled, _start_audio, _kill_audio,
     go_to, get_screen,
     FONT_BODY, FONT_ACTION, BTN_MIN_H, LABELS, screen_title,
-    _no_focus_scroll, _chain_focus, _focus_first, _ensure_focus_in, _plain_marks,
+    _no_focus_scroll, _chain_focus, _focus_first, _ensure_focus_in, _plain_marks, _a11y_id,
 )
 
 from guide_text import how_to_start_text
@@ -173,6 +173,27 @@ def _tree(api: str, sha: str) -> dict:
     return {e["path"]: (e["sha"], e["mode"], e.get("size", 0)) for e in d.get("tree", []) if e.get("type") == "blob"}
 
 
+# {path: (size, mtime_ns, blob sha)}: an update check re-hashed every file in
+# the install (the offline launcher exe included) each time it ran.
+_BLOB_CACHE: dict = {}
+
+
+def _cached_blob_sha(path: str, want_size: int = None) -> str | None:
+    """Git blob sha of path, reusing the last result while size and mtime are
+    unchanged. None (without hashing) when the size already differs from want_size."""
+    from steam_common import git_blob_sha
+    st = os.stat(path)
+    if want_size is not None and want_size and st.st_size != want_size:
+        return None
+    key = (st.st_size, st.st_mtime_ns)
+    hit = _BLOB_CACHE.get(path)
+    if hit and hit[:2] == key:
+        return hit[2]
+    sha = git_blob_sha(path)
+    _BLOB_CACHE[path] = (*key, sha)
+    return sha
+
+
 def _remote_changes(removed: bool = False):
     """
     (local_sha, remote_sha, stale, gone) for this install vs GitHub main.
@@ -182,7 +203,6 @@ def _remote_changes(removed: bool = False):
     gone lists files of the installed version that main no longer has
     (looked up only with removed=True). Raises if GitHub can't be reached.
     """
-    from steam_common import git_blob_sha
     local_sha = "0"
     try:
         with open(os.path.join(PROJECT_ROOT, "VERSION")) as f:
@@ -201,7 +221,7 @@ def _remote_changes(removed: bool = False):
             continue
         f = os.path.join(PROJECT_ROOT, path)
         try:
-            ok = os.path.isfile(f) and git_blob_sha(f) == sha and (mode != "100755" or os.access(f, os.X_OK))
+            ok = os.path.isfile(f) and _cached_blob_sha(f, size) == sha and (mode != "100755" or os.access(f, os.X_OK))
         except OSError:
             ok = False
         if not ok:
@@ -370,7 +390,7 @@ class ManagementCard(QFrame):
                                   bold=True, align=Qt.AlignmentFlag.AlignLeft, wrap=False)
         self._state_label.setAccessibleName(f"{name}: {state}")
         il.addWidget(self._state_label)
-        summary = _lbl(detail, 10, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
+        summary = _lbl(detail, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         self._summary_label = summary
         il.addWidget(summary)
         il.addStretch()
@@ -1099,7 +1119,7 @@ class ManagementScreen(QWidget):
             b.clicked.connect(lambda _checked=False: (choice.append(token), dlg.accept()))
             actions.addWidget(b)
             buttons.append(b)
-            actions.addWidget(_lbl(description, 10, C_DIM,
+            actions.addWidget(_lbl(description, FONT_BODY, C_DIM,
                                    align=Qt.AlignmentFlag.AlignLeft))
 
         # Detected modes are set up but some game files were not found (the card's
@@ -1115,7 +1135,7 @@ class ManagementScreen(QWidget):
         if sp_verify:
             add_action("Verify SP Files", "Ask Steam to restore MW3 campaign files.", "verify")
         actions.addWidget(_hdiv())
-        actions.addWidget(_lbl("ADVANCED · CHANGES GAME FILES", 10, "#FF9292",
+        actions.addWidget(_lbl("ADVANCED · CHANGES GAME FILES", FONT_BODY, "#FF9292",
                                bold=True, align=Qt.AlignmentFlag.AlignLeft))
         if has_depot_dg:
             add_action(_DG_LABELS[has_depot_dg] + "...",
@@ -1683,7 +1703,7 @@ class ConfigureScreen(QWidget):
         hl.insertSpacing(2, 20); hl.insertWidget(3, t)
         back = _btn(LABELS["back"], C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); back.setFixedWidth(140)
         back.clicked.connect(self.back_action)
-        self._back_btn = back
+        self._back_btn = _a11y_id(back, "settings.back")
         hl.addWidget(back)
         lay.addWidget(hdr)
 
@@ -1719,7 +1739,7 @@ class ConfigureScreen(QWidget):
 
         def _desc(col, text):
             """The small grey line under an action."""
-            lbl = _lbl(text, 10, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
+            lbl = _lbl(text, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
             col.addWidget(lbl)
             return lbl
 
@@ -1825,7 +1845,8 @@ class ConfigureScreen(QWidget):
         self._support_panel, scol = _panel("Support", "Support")
         # The one place DeckOps updates are checked and installed; the Library
         # only shows a notice that leads here.
-        self._update_btn = _btn("Check for Updates", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self._update_btn = _a11y_id(_btn("Check for Updates", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H),
+                                    "settings.check_updates")
         self._update_btn.setMinimumWidth(0)
         self._update_btn.clicked.connect(self._check_for_updates)
         scol.addWidget(self._update_btn)
@@ -1857,7 +1878,7 @@ class ConfigureScreen(QWidget):
         scol.addLayout(lr)
         _desc(scol, "Get help on Discord; the Stable and Nightly project pages.")
         self._status_labels["support"] = self._update_status
-        self._about_label = _lbl("", 10, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
+        self._about_label = _lbl("", FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         scol.addSpacing(4)
         scol.addWidget(self._about_label)
 
@@ -2955,10 +2976,10 @@ class UpdateScreen(QWidget):
         # Label, copy result and button share one vertically centred row
         lr = QHBoxLayout(); lr.setSpacing(8)
         center = Qt.AlignmentFlag.AlignVCenter
-        self._log_heading = _lbl("OPERATION LOG", 10, C_DIM, bold=True,
+        self._log_heading = _lbl("OPERATION LOG", FONT_BODY, C_DIM, bold=True,
                                  align=Qt.AlignmentFlag.AlignLeft | center, wrap=False)
         lr.addWidget(self._log_heading, 1, center)
-        self._log_status = _StatusLabel(10, C_DIM, Qt.AlignmentFlag.AlignRight | center)
+        self._log_status = _StatusLabel(FONT_BODY, C_DIM, Qt.AlignmentFlag.AlignRight | center)
         lr.addWidget(self._log_status, 2, center)
         log_btn = _btn("Copy Log", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         log_btn.clicked.connect(lambda: _copy_log_to_clipboard(self._log_status))
