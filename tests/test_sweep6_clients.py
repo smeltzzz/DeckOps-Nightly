@@ -4,6 +4,7 @@ GE-Proton progress band and the IW3SP-MOD manifest check.
 Everything runs against temporary folders and fake processes, never real
 installs or Steam roots.
 """
+import io
 import os
 from pathlib import Path
 import sys
@@ -38,7 +39,7 @@ class _FakeProc:
         self._rc = returncode
         self.returncode = None
         self.pid = 4242
-        self.stdout = iter(self._lines)
+        self.stdout = io.StringIO("".join(self._lines))
 
     def wait(self, timeout=None):
         self.returncode = self._rc
@@ -58,6 +59,7 @@ class DepotQrSuccessTests(_TmpCase):
     def _run(self, runs, **kw):
         """runs: a list of (lines, returncode), one per DepotDownloader start."""
         self.cmds = []
+        self.procs = []
         self.logs = []
         self.progress = []
         queue = list(runs)
@@ -65,7 +67,9 @@ class DepotQrSuccessTests(_TmpCase):
         def popen(cmd, **_kw):
             self.cmds.append(cmd)
             lines, rc = queue.pop(0)
-            return _FakeProc(lines, rc)
+            proc = _FakeProc(lines, rc)
+            self.procs.append(proc)
+            return proc
 
         with patch.object(depot.subprocess, "Popen", side_effect=popen), \
              patch.object(depot, "DEPOTDOWNLOADER_DIR", str(self.root)):
@@ -88,6 +92,7 @@ class DepotQrSuccessTests(_TmpCase):
         self.assertEqual(len(self.cmds), 1, "the whole download was run again")
         self.assertTrue(any("download complete" in m for m in self.logs), self.logs)
         self.assertFalse(any("expired" in m.lower() for m in self.logs), self.logs)
+        self.assertTrue(self.procs[0].stdout.closed)
 
     def test_empty_string_result_makes_the_next_depot_log_in_by_qr(self):
         # ui_install passes the result back as username=; "" must not become

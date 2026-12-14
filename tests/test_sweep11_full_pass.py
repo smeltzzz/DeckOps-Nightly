@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +32,20 @@ def _tar(members):
     return tarfile.open(fileobj=buf, mode="r")
 
 
+@contextmanager
+def _without_data_filter():
+    """Exercise the legacy fallback on Python versions both with and without the filter."""
+    had_filter = hasattr(tarfile, "data_filter")
+    data_filter = getattr(tarfile, "data_filter", None)
+    if had_filter:
+        delattr(tarfile, "data_filter")
+    try:
+        yield
+    finally:
+        if had_filter:
+            tarfile.data_filter = data_filter
+
+
 class TarHardeningTests(unittest.TestCase):
     def test_hardlink_with_parent_segment_is_refused(self):
         f = tarfile.TarInfo("a/file"); f.size = 1
@@ -42,17 +57,13 @@ class TarHardeningTests(unittest.TestCase):
 
     def test_fifo_refused_without_data_filter(self):
         fifo = tarfile.TarInfo("a/pipe"); fifo.type = tarfile.FIFOTYPE
-        with tempfile.TemporaryDirectory() as d, _tar([(fifo, None)]) as tar, \
-                patch.object(ge_proton.tarfile, "data_filter", None, create=True):
-            delattr(ge_proton.tarfile, "data_filter")
+        with tempfile.TemporaryDirectory() as d, _tar([(fifo, None)]) as tar, _without_data_filter():
             with self.assertRaises(RuntimeError):
                 ge_proton._safe_extractall(tar, d)
 
     def test_setuid_bits_stripped_without_data_filter(self):
         f = tarfile.TarInfo("a/tool"); f.size = 1; f.mode = 0o4777
-        with tempfile.TemporaryDirectory() as d, _tar([(f, b"x")]) as tar, \
-                patch.object(ge_proton.tarfile, "data_filter", None, create=True):
-            delattr(ge_proton.tarfile, "data_filter")
+        with tempfile.TemporaryDirectory() as d, _tar([(f, b"x")]) as tar, _without_data_filter():
             with patch.object(tar, "extractall"):
                 ge_proton._safe_extractall(tar, d)
             self.assertEqual(tar.getmember("a/tool").mode, 0o755)
