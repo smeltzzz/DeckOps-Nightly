@@ -1071,6 +1071,13 @@ def run_depot_download_qr(
                     proc.wait(timeout=30)
                 except (OSError, subprocess.TimeoutExpired):
                     _log.warning("could not stop DepotDownloader (pid %s)", proc.pid)
+            stdout = getattr(proc, "stdout", None) if proc is not None else None
+            close_stdout = getattr(stdout, "close", None)
+            if callable(close_stdout):
+                try:
+                    close_stdout()
+                except (OSError, ValueError):
+                    _log.debug("could not close DepotDownloader output stream", exc_info=True)
 
 
 # --- Merge helpers

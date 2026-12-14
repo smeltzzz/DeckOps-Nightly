@@ -506,8 +506,11 @@ def _keep_pre_restore(path: str) -> bool:
     keep = path.rstrip(os.sep) + ".pre-restore"
     older = keep + ".1"
     try:
-        if not os.path.isdir(path) or not any(True for _ in os.scandir(path)):
+        if not os.path.isdir(path):
             return True
+        with os.scandir(path) as entries:
+            if next(entries, None) is None:
+                return True
         stage = tempfile.mkdtemp(prefix=".deckops-restore-", dir=os.path.dirname(keep))
         new = os.path.join(stage, "saves")
         shutil.copytree(path, new)
