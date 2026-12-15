@@ -273,6 +273,11 @@ class StartupHandoffTests(unittest.TestCase):
         self.version = _write(self.install, "VERSION", OLD.encode() + b"\n")
         _write(self.install, "src/log.py", b"def setup_logging(): pass\ndef get_logger(name): pass\n")
         _write(self.install, "src/crash.py", b"def install(): pass\n")
+        # Make this a regular package so it takes precedence over an unrelated
+        # PyQt6 installed in the test runner's site-packages. A namespace-only
+        # stub loses to that regular package and can make the startup fixture
+        # unexpectedly load native Qt libraries.
+        _write(self.install, "src/PyQt6/__init__.py", b"")
         _write(self.install, "src/PyQt6/QtWidgets.py", b"")
         _write(self.install, "src/ui_qt.py", b"def run(): print('app opened')\n")
 
