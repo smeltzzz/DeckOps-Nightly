@@ -85,8 +85,30 @@ def read_maps(pid):
     return out
 
 
+def _proc_start(pid):
+    """Start time of pid in clock ticks since boot (/proc/<pid>/stat field 22),
+    or None when it can't be read. Numbers from the same source compare
+    directly, which is all the caller needs."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            rest = f.read().rsplit(")", 1)[1].split()
+        return int(rest[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def find_game_pid(comm, root_pid):
-    """PID of the process whose name is comm, preferring descendants of root_pid."""
+    """PID of the process whose name is comm, preferring descendants of root_pid.
+
+    A process that is not a descendant is only accepted when it started after
+    root_pid did. Proton's launcher can exit before the game, reparenting it
+    away from fovwatch's subtree, so the descendant check alone missed real
+    launches; but a same-named game the player had already started (before
+    this DeckOps launch) is not the game fovwatch launched, and writing to
+    its memory was just wrong. Anything spawned after fovwatch can only be
+    this launch's game or a copy the player started afterwards; the watch
+    loop still prefers a descendant when one shows up.
+    """
     found = []
     for name in os.listdir("/proc"):
         if not name.isdigit():
@@ -101,7 +123,14 @@ def find_game_pid(comm, root_pid):
     for pid in found:
         if _is_descendant(pid, root_pid):
             return pid
-    return found[0] if found else None
+    root_start = _proc_start(root_pid)
+    if root_start is None:
+        return None
+    for pid in found:
+        start = _proc_start(pid)
+        if start is not None and start >= root_start:
+            return pid
+    return None
 
 
 def _is_descendant(pid, root_pid):
@@ -251,6 +280,8 @@ def search_plan(tries):
 
 def watch(root_pid, settings, exe, stop, interval=0.2):
     pid = mem = None
+    own = False                      # pid is a descendant of root_pid (not a reparented fallback)
+    recheck_at = 0.0
     addrs = {}                       # name -> address, for the dvars found
     idents = {}                      # name -> the record's name pointer when found
     last_find = tries = 0
@@ -268,16 +299,33 @@ def watch(root_pid, settings, exe, stop, interval=0.2):
                 if pid is None:
                     stop.wait(1.0)
                     continue
+                own = _is_descendant(pid, root_pid)
                 _log.info("fovwatch: game process %s found", pid)
                 mem = ProcMem(pid)
             if not os.path.isdir(f"/proc/{pid}"):
                 if mem:
                     mem.close()
                 pid = mem = None
+                own = False
                 addrs = {}
                 idents = {}
                 last_find = tries = 0
                 continue
+            if not own and time.monotonic() >= recheck_at:
+                # Attached to a reparented or same-named process: if the game
+                # this launch actually started shows up underneath us, prefer
+                # it over the fallback we settled for.
+                recheck_at = time.monotonic() + 5.0
+                better = find_game_pid(exe, root_pid)
+                if (better is not None and better != pid
+                        and _is_descendant(better, root_pid)):
+                    _log.info("fovwatch: switching to the launched game process %s", better)
+                    mem.close()
+                    pid, own = better, True
+                    mem = ProcMem(pid)
+                    addrs = {}
+                    idents = {}
+                    last_find = tries = 0
             missing = [n for n in settings if n not in addrs]
             if missing:
                 wait, heap = search_plan(tries)

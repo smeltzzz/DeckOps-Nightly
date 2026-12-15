@@ -1791,6 +1791,7 @@ class ConfigureScreen(QWidget):
         nr = QHBoxLayout(); nr.setSpacing(8)
         self._name_input = QLineEdit()
         self._name_input.setPlaceholderText("Enter player name...")
+        self._name_input.setAccessibleName("Player name")
         self._name_input.setFixedHeight(BTN_MIN_H)
         self._name_input.setMaxLength(32)
         self._name_input.setFont(font(FONT_ACTION))

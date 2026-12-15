@@ -82,13 +82,18 @@ def _copy_log_to_clipboard(status_widget=None):
         app = QApplication.instance()
         if app is not None:
             app.clipboard().setText(tail)
+        helper_ok = False
         try:
             from depot_downgrade import copy_to_clipboard
-            copy_to_clipboard(tail)
+            helper_ok = copy_to_clipboard(tail)
         except Exception:
             if app is None:
                 raise
             _log.debug("clipboard helper failed; Qt clipboard was set", exc_info=True)
+        if app is None and not helper_ok:
+            # No Qt clipboard and no helper took the text: don't claim a copy
+            # that never happened.
+            raise RuntimeError("no clipboard available (install wl-clipboard or xclip)")
         if status_widget:
             status_widget.setText("Log copied to clipboard (last 200 lines)")
     except FileNotFoundError:

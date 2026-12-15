@@ -254,7 +254,7 @@ if [ ! -f "$MUSIC_DIR/$MUSIC_FILE" ]; then
     # treated as "already present" on every later install, so the music stayed broken.
     # Stall limits as for the archive: the music is optional and must not hang the install.
     MUSIC_PART="$MUSIC_DIR/$MUSIC_FILE.part"
-    if curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 "$MUSIC_URL" -o "$MUSIC_PART" \
+    if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 1024 --speed-time 60 "$MUSIC_URL" -o "$MUSIC_PART" \
             && mv -f "$MUSIC_PART" "$MUSIC_DIR/$MUSIC_FILE"; then
         success "Background music downloaded."
     else

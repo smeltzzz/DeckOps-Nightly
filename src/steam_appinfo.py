@@ -86,8 +86,14 @@ class _AppInfo:
 
     # --- binary KV
 
-    def parse_kv(self, buf: bytes, pos: int = 0):
+    def parse_kv(self, buf: bytes, pos: int = 0, depth: int = 0):
         """Parse a KV dict body into [[type, key, value], ...]; returns (node, pos)."""
+        # Real appinfo nests a handful of levels. A corrupt or hostile block
+        # can nest until Python's recursion limit kills the parse (and the
+        # encode below it), which _edit_launch didn't classify as "unreadable"
+        # -- it crashed the caller instead of skipping the menu edit.
+        if depth > 64:
+            raise ValueError("appinfo KV nested too deeply")
         node = []
         while True:
             t = buf[pos]; pos += 1
@@ -99,7 +105,7 @@ class _AppInfo:
                 end = buf.index(b"\x00", pos)
                 key = buf[pos:end].decode("utf-8", "surrogateescape"); pos = end + 1
             if t == _T_DICT:
-                val, pos = self.parse_kv(buf, pos)
+                val, pos = self.parse_kv(buf, pos, depth + 1)
             elif t == _T_STR:
                 end = buf.index(b"\x00", pos)
                 val = bytes(buf[pos:end]); pos = end + 1
@@ -260,7 +266,7 @@ def _edit_launch(steam_root: str, appid: int, edit) -> bool:
     path = appinfo_path(steam_root)
     # A truncated or odd file raises IndexError/struct.error as well as ValueError.
     # Every one of those means "can't safely edit this", never "crash the installer".
-    bad = (OSError, ValueError, IndexError, struct.error)
+    bad = (OSError, ValueError, IndexError, struct.error, RecursionError)
     try:
         with open(path, "rb") as f:
             raw = f.read()
