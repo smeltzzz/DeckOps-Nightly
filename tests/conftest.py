@@ -11,8 +11,35 @@ own the wrappers.)
 
 import os
 import sys
+import tempfile
 
 import pytest
+
+
+def _redirect_home_to_temp():
+    """Point HOME at a throwaway directory for the whole test session.
+
+    src/identity.py derives every install path (deckops.json, logs, the VDF
+    ledger) from ``~`` at import time, and this conftest runs before any
+    test module imports it. Without the redirect, a stray config write from
+    a path a test forgot to patch -- usually a background thread that
+    finishes after the test's own patches came off -- lands in the real
+    ``~/DeckOps-Nightly/deckops.json`` whenever the checkout *is* the
+    install tree (the normal Deck/dev layout), silently resetting the
+    player's saved setup to defaults. Tests that need a home tree set
+    HOME themselves or patch the path constants, as they already do.
+    Subprocesses spawned by the shell tests inherit the redirect too.
+    """
+    if os.environ.get("DECKOPS_TEST_HOME"):
+        return
+    if os.name != "posix":
+        return  # ntpath.expanduser ignores HOME; redirecting it would be a no-op at best
+    home = tempfile.mkdtemp(prefix="deckops-test-home-")
+    os.environ["HOME"] = home
+    os.environ["DECKOPS_TEST_HOME"] = home
+
+
+_redirect_home_to_temp()
 
 
 def _close_leftovers():

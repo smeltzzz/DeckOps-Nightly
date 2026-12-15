@@ -93,7 +93,7 @@ repair_failed() {
 run_remote_script() {
     local name="$1" dir rc
     dir="$(mktemp -d /tmp/deckops_script_XXXXXX)" || return 1
-    if ! curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 \
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 120 \
             -o "$dir/$name" "$GITHUB_RAW/$name"; then
         rm -rf "$dir"
         echo "DeckOps: could not download $name. Check your internet connection, or try again in an hour (GitHub may be limiting downloads)." >&2
@@ -310,7 +310,7 @@ stage_and_apply_update() {
                 || { FAILED=1; break; }
             # Stall limits as for the full archive: a fixed 120 s cap failed a large
             # file (the offline launcher, music) on every slow connection.
-            if ! curl -fLsS --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 1800 \
+            if ! curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 1800 \
                 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$REMOTE_SHA/$ENCODED_PATH" \
                 -o "$UPDATE_DIR/files/$filepath" || \
                ! python3 "$INSTALL_DIR/src/update_manifest.py" verify \
