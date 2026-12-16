@@ -89,7 +89,7 @@ If Steam asks about cloud saves, choose **Keep Local**. If asked about safe mode
 
 ### Updating games
 
-In **My Games**, choose **Update Games** to check and repair the mod-client modes you have already set up, or **Game Options → Update Client** for one game's configured modes. Review the mode list before continuing: other Plutonium modes may be included because they share client files. DeckOps backs up saves first and closes Steam before changing its settings.
+In **Game Library**, choose **Update Games** to check and repair the mod-client modes you have already set up, or **Game Options → Update Client** for one game's configured modes. Review the mode list before continuing: other Plutonium modes may be included because they share client files. DeckOps backs up saves first and closes Steam before changing its settings.
 
 Each update also installs the latest GE-Proton. DeckOps then removes GE-Proton versions it installed earlier, keeping the current one and the one before it. It never removes a version that a game, shortcut or the other DeckOps build still uses, or one you installed yourself.
 
@@ -101,7 +101,7 @@ If something fails, the result screen shows what needs attention and offers **Re
 
 DeckOps bundles **Call of Duty with controller support** for Steam Deck LCD/OLED controls and assigns it to supported games and DeckOps shortcuts while Steam is closed. Its controls are defined by that layout, which does not explicitly bind gyro; add gyro in Steam Input yourself if you want it. DeckOps no longer offers gyro mode or external-controller presets. For other controllers, pick a layout in Steam Input manually.
 
-Supported game modes receive `gpad_stick_deadzone_min "0.05"` and `gpad_stick_deadzone_max "0.00"` on install and when you open My Games. You can also re-apply the values from Settings. MW1 and BO2 campaign do not use these text-config settings; MW2/MW3 campaigns ignore their text configs.
+Supported game modes receive `gpad_stick_deadzone_min "0.05"` and `gpad_stick_deadzone_max "0.00"` on install and when you open the Game Library. You can also re-apply the values from Settings. MW1 and BO2 campaign do not use these text-config settings; MW2/MW3 campaigns ignore their text configs.
 
 ---
 
@@ -110,7 +110,7 @@ Supported game modes receive `gpad_stick_deadzone_min "0.05"` and `gpad_stick_de
 | Option | What it does |
 |---|---|
 | Background Music | Plays music inside DeckOps. Turn it on or off and set the volume. |
-| Controller Profiles | **Re-apply Layout** assigns the bundled Steam Deck layout to DeckOps games and shortcuts. Closes Steam; other controller types are untouched. |
+| Controller Profiles | **Re-apply Controller Layout** assigns the bundled Steam Deck layout to DeckOps games and shortcuts. Closes Steam; other controller types are untouched. |
 | Controller Deadzone | Automatically sets supported game configs to 0.05 minimum and 0.00 maximum. **Re-apply Deadzone** patches existing configs without replacing other settings. |
 | Shortcuts | **Repair Shortcuts** re-adds any missing DeckOps shortcuts and repairs the launch menus and launch options of your games. Closes Steam. |
 | Save Backup | Copies your saves, stats and Plutonium mods to a folder that survives an uninstall. Steam can stay open. |

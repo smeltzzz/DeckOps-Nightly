@@ -104,6 +104,7 @@ class SetupScreen(QWidget):
         sb.addWidget(self.scan_status)
         self.scan_bar = QProgressBar(); self.scan_bar.setRange(0, 0)
         self.scan_bar.setTextVisible(False); self.scan_bar.setFixedHeight(12)
+        self.scan_bar.setAccessibleName("Game scan progress")
         sb.addWidget(self.scan_bar)
         self.rescan_btn = _btn("Scan Again", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self.rescan_btn.clicked.connect(self._start_scan)
