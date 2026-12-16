@@ -12,7 +12,7 @@ All screen classes are imported from split modules:
 import sys, os
 
 from qt import QApplication, QMainWindow, QStackedWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QProgressBar, QWidget, QMessageBox, QStatusBar
-from qt import Qt, QTimer
+from qt import Qt, QTimer, QIcon
 
 import config as cfg
 import inhibit
@@ -23,7 +23,7 @@ from ui_constants import (
     _load_font, _app_style, _start_audio, _kill_audio,
     _set_audio_enabled, _clean_enabled,
     go_to, get_screen, screen_title, install_controller_nav, _ensure_focus_in,
-    FONT_BODY, FOCUS_RING_W, BTN_MIN_H,
+    FONT_BODY, FOCUS_RING_W, BTN_MIN_H, PROJECT_ROOT,
 )
 
 from ui_setup import SetupFlowScreen
@@ -42,6 +42,7 @@ class BootstrapScreen(QWidget):
         self.status = _lbl("Opening DeckOps...", 13, C_DIM)
         lay.addWidget(self.status)
         self.bar = QProgressBar(); self.bar.setMaximum(100); self.bar.setTextVisible(False)
+        self.bar.setAccessibleName("Opening progress")
         self.bar.setFixedHeight(14)
         bw = QHBoxLayout(); bw.addStretch(); bw.addWidget(self.bar,6); bw.addStretch()
         lay.addLayout(bw); lay.addSpacing(50)
@@ -219,6 +220,20 @@ def run():
     crash.install()     # no-op if main.py already did
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    # Window identity: without these the taskbar / alt-tab entry resolves to the
+    # venv's python with a generic icon, and the installed .desktop's icon never
+    # reaches the window. The name matches ~/.local/share/applications/<name>.desktop
+    # so Wayland compositors and X11 window managers pair the window with it.
+    try:
+        from identity import DESKTOP_FILE
+        app.setApplicationName(os.path.basename(DESKTOP_FILE).removesuffix(".desktop"))
+        app.setDesktopFileName(app.applicationName())
+        _icon = os.path.join(PROJECT_ROOT, "assets", "images", "icon.png")
+        if os.path.isfile(_icon):
+            app.setWindowIcon(QIcon(_icon))
+    except Exception:
+        from log import get_logger
+        get_logger(__name__).warning("window icon setup skipped", exc_info=True)
     try:
         _load_font()
     except FileNotFoundError as ex:

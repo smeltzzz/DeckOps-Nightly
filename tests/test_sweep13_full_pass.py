@@ -146,7 +146,9 @@ class TestCurlHttpsOnly(unittest.TestCase):
         return [ln for ln in text.splitlines() if "curl " in ln]
 
     def test_redirect_following_curls_pin_https(self):
-        for name in ("launcher.sh", "install.sh"):
+        # DeckOps-Nightly.desktop is the first file a new player runs: its
+        # bootstrap curl fetches launcher.sh over the network and must pin too.
+        for name in ("launcher.sh", "install.sh", "DeckOps-Nightly.desktop"):
             for line in self._curl_lines(name):
                 if re.search(r"-[A-Za-z]*L[A-Za-z]*(\s|$)", line) or "--location" in line:
                     self.assertIn("--proto", line, f"{name}: {line.strip()}")
