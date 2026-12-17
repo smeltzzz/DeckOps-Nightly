@@ -1,0 +1,5 @@
+# Pinned Qt 6 runtime for DeckOps.
+# Keep these versions together: PyQt6, its Qt libraries, and the sip runtime.
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.2
+PyQt6-sip==13.13.0

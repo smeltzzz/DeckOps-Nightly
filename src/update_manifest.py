@@ -23,6 +23,11 @@ _SHA = re.compile(r"[0-9a-f]{40}\Z")
 # Older installs may still contain the downloaded MP3; don't treat it as an app file.
 _PROTECTED = {"deckops.json", "VERSION", "assets/music/background.mp3"}
 _JOURNAL = "transaction.json"
+# Resource bounds for an update archive. The Git tree still supplies every
+# path, mode and hash; these caps limit what a corrupt or hostile archive can
+# make the extractor write or inflate.
+_MAX_ARCHIVE_FILES = 5000
+_MAX_ARCHIVE_BYTES = 2 * 1024 ** 3
 
 
 @contextmanager
@@ -319,9 +324,16 @@ def extract_verified_archive(archive, root, data):
     with zipfile.ZipFile(archive) as bundle:
         files, seen = {}, set()
         prefix = None
+        members = bundle.infolist()
+        if len(members) > _MAX_ARCHIVE_FILES:
+            raise ValueError("update archive has too many members")
+        total_bytes = 0
         # Validate every member before creating anything, including members that
         # unzip would otherwise sanitize or resolve through a symlink.
-        for member in bundle.infolist():
+        for member in members:
+            total_bytes += max(0, int(member.file_size))
+            if total_bytes > _MAX_ARCHIVE_BYTES:
+                raise ValueError("update archive is too large to extract safely")
             name = member.orig_filename
             directory = name.endswith("/")
             name = _path(name[:-1] if directory else name, allow_protected=True)

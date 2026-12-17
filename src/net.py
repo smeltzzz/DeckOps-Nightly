@@ -27,6 +27,23 @@ _log = get_logger(__name__)
 _ORIGINAL_URLOPEN = urllib.request.urlopen
 
 
+class DownloadRefused(IOError):
+    """A download target or redirect was refused and must not be retried."""
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect before urllib sends a request to a plaintext URL."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urllib.parse.urlsplit(newurl or "")
+        if parts.scheme != "https" or not parts.hostname:
+            raise DownloadRefused(f"refusing download redirect away from HTTPS: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+
+
 
 BROWSER_UA = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -133,13 +150,16 @@ class NetworkOperation:
         with self._lock:
             return self.last_progress + self.stall_seconds - time.monotonic()
 
-    def check(self):
+    def check(self, include_stall: bool = True):
         if self.is_cancelled():
             raise DownloadCancelled("Download cancelled")
         rem = self.remaining()
         if rem is not None and rem <= 0:
             raise DownloadDeadline("Download deadline exceeded")
-        if self.stall_seconds:
+        # Non-network work (user prompts, subprocesses) must honor cancellation
+        # and the overall deadline, but its time is not "no data received" on a
+        # transfer. Those callers pass include_stall=False.
+        if include_stall and self.stall_seconds:
             with self._lock:
                 silent = time.monotonic() - self.last_progress
             if silent > self.stall_seconds:
@@ -304,7 +324,12 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
                     if limit is not None:
                         sock_timeout = min(sock_timeout, max(0.1, limit))
             try:
-                r = urllib.request.urlopen(req, timeout=sock_timeout)
+                if urllib.request.urlopen is _ORIGINAL_URLOPEN:
+                    # Use the opener with a redirect policy that rejects an
+                    # https -> http hop before the second request is sent.
+                    r = _HTTPS_OPENER.open(req, timeout=sock_timeout)
+                else:
+                    r = urllib.request.urlopen(req, timeout=sock_timeout)
             except urllib.error.HTTPError as ex:
                 # 416: the .part is already as long as (or longer than) the
                 # file -- a finished download that wasn't renamed, or a stale
@@ -320,7 +345,7 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
                 final_url = getattr(r, "geturl", None)
                 final_url = final_url() if callable(final_url) else url
                 if urllib.parse.urlsplit(final_url or url).scheme != "https":
-                    raise IOError("refusing download redirected away from HTTPS")
+                    raise DownloadRefused("refusing download redirected away from HTTPS")
                 # 206 means the range was honored. Anything else (including
                 # a plain 200) means the server sent the whole file, so the
                 # part file has to be discarded rather than appended to.
@@ -401,7 +426,7 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
             if on_progress:
                 on_progress(100, _detail(label, done, total or done, 0))
             return
-        except (DownloadCancelled, DownloadDeadline):
+        except (DownloadCancelled, DownloadDeadline, DownloadRefused):
             raise
         except Exception:
             if not os.path.exists(part):

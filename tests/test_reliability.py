@@ -502,7 +502,7 @@ class PrefixFinalizeTests(unittest.TestCase):
             (pfx / "system.reg").write_text("")
             raise subprocess.TimeoutExpired(a[0], 1)
 
-        with patch("subprocess.run", side_effect=boot_then_hang):
+        with patch("proc.run", side_effect=boot_then_hang):
             with self.assertRaises(subprocess.TimeoutExpired):
                 ge_proton._run_proton_finalize(str(self.tool / "proton"), str(prefix), str(self.root), 1)
         self.assertTrue((pfx / "system.reg").exists())
@@ -519,7 +519,7 @@ class PrefixFinalizeTests(unittest.TestCase):
             (pfx / "system.reg").write_text("")
             return subprocess.CompletedProcess(a[0], 0)
 
-        with patch("subprocess.run", side_effect=boot):
+        with patch("proc.run", side_effect=boot):
             r = ge_proton._run_proton_finalize(str(self.tool / "proton"), str(prefix), str(self.root), 1)
         self.assertEqual(r.returncode, 0)
         self.assertTrue(ge_proton._prefix_ready(str(pfx)))
@@ -2480,7 +2480,7 @@ class GeProtonInstallHousekeepingTests(unittest.TestCase):
             tarfile.open(archive, "w:gz").close()
             self.addCleanup(lambda: archive.exists() and archive.unlink())
             with patch.object(ge_proton, "_compat_dir", return_value=str(compat)), \
-                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "x")):
+                 patch("proc.run", return_value=subprocess.CompletedProcess([], 1, "", "x")):
                 with self.assertRaises(RuntimeError):       # an empty archive: nothing complete in it
                     ge_proton._extract_atomically(str(archive), "GE-Proton10-2")
             self.assertEqual(sorted(p.name for p in compat.iterdir()), ["GE-Proton10-1"])

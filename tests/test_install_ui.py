@@ -369,6 +369,22 @@ class InstallUITests(unittest.TestCase):
         self.install.cont_btn.click()
         self.assertIs(self.stack.currentWidget(), manage)
 
+    def test_stop_install_is_reported_as_stopped_not_failed(self):
+        import net
+        self.install._t0 = time.time()
+        self.install._net_token = net.NetworkOperation()
+        with patch.object(self.install, "_append_log"):
+            self.install._cancel_install()
+        self.assertTrue(self.install._cancelled)
+        self.assertIn("Stopping installation", self.install.cur.text())
+        self.install._results = [{"key": "t4mp", "name": "World at War",
+                                  "status": "failed", "reason": "Download cancelled"}]
+        with patch.object(ui_install.inhibit, "stop"):
+            self.install._on_done(False)
+        self.assertIn("Installation stopped", self.install.cur.text())
+        self.assertNotIn("Setup incomplete", self.install.cur.text())
+        self.assertFalse(self.install.retry_btn.isHidden())
+
     def test_review_cancel_does_not_start_install(self):
         self.setup.steam_installed = {"t4mp": self.game("World at War - Multiplayer")}
         self.setup._build()

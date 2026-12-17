@@ -300,15 +300,15 @@ KEY_MODE_LABEL = {
 
 
 SP_IMAGE_URLS = {
-    7940:   "https://shared.steamstatic.com/store_item_assets/steam/apps/7940/library_600x900_2x.jpg",
-    10180:  "https://shared.steamstatic.com/store_item_assets/steam/apps/10180/library_600x900_2x.jpg",
-    10190:  "https://shared.steamstatic.com/store_item_assets/steam/apps/10180/library_600x900_2x.jpg",
-    42680:  "https://shared.steamstatic.com/store_item_assets/steam/apps/42680/library_600x900_2x.jpg",
-    42690:  "https://shared.steamstatic.com/store_item_assets/steam/apps/42680/library_600x900_2x.jpg",
-    10090:  "https://shared.steamstatic.com/store_item_assets/steam/apps/10090/library_600x900_2x.jpg",
-    42700:  "https://shared.steamstatic.com/store_item_assets/steam/apps/42700/library_600x900_2x.jpg",
-    202970: "https://shared.steamstatic.com/store_item_assets/steam/apps/202970/library_600x900_2x.jpg",
-    202990: "https://shared.steamstatic.com/store_item_assets/steam/apps/202970/library_600x900_2x.jpg",
+    7940:   "https://shared.steamstatic.com/store_item_assets/steam/apps/7940/library_600x900.jpg",
+    10180:  "https://shared.steamstatic.com/store_item_assets/steam/apps/10180/library_600x900.jpg",
+    10190:  "https://shared.steamstatic.com/store_item_assets/steam/apps/10180/library_600x900.jpg",
+    42680:  "https://shared.steamstatic.com/store_item_assets/steam/apps/42680/library_600x900.jpg",
+    42690:  "https://shared.steamstatic.com/store_item_assets/steam/apps/42680/library_600x900.jpg",
+    10090:  "https://shared.steamstatic.com/store_item_assets/steam/apps/10090/library_600x900.jpg",
+    42700:  "https://shared.steamstatic.com/store_item_assets/steam/apps/42700/library_600x900.jpg",
+    202970: "https://shared.steamstatic.com/store_item_assets/steam/apps/202970/library_600x900.jpg",
+    202990: "https://shared.steamstatic.com/store_item_assets/steam/apps/202970/library_600x900.jpg",
 }
 
 IMG_RATIO = 1.5
@@ -338,7 +338,7 @@ def _button_style(color):
         f"QPushButton:checked:focus{{border:{FOCUS_RING_W}px solid {C_FOCUS};}}"
         f"QPushButton:focus{{border:{FOCUS_RING_W}px solid {C_FOCUS};}}"
         f"QPushButton:pressed{{background:{C_SURFACE};color:{C_TEXT};}}"
-        f"QPushButton:disabled{{background:{C_CARD};color:{C_DIM};border-color:{C_LINE};}}"
+        f"QPushButton:disabled{{background:{C_CARD};color:{C_DIM};border:{FOCUS_RING_W}px solid {C_LINE};}}"
     )
 
 
@@ -859,6 +859,34 @@ def _no_focus_scroll(sa):
     return sa
 
 
+def _accessible_backend():
+    """Return ``(QAccessible, announcementEvent, alertEvent)`` when the Qt
+    binding exposes them, else ``(None, None, None)``.
+
+    Some PyQt6 builds (including 6.11) do not expose the QAccessible classes
+    at all. Look in the explicit QtGui modules as well as the qt shim so a
+    binding that exposes the API is not missed by ``import *`` differences.
+    """
+    try:
+        import qt as _qt
+    except ImportError:
+        return None, None, None
+    modules = [_qt]
+    for name in ("PyQt6.QtGui", "PyQt5.QtGui"):
+        try:
+            import importlib
+            modules.append(importlib.import_module(name))
+        except ImportError:
+            pass
+    qa = next((getattr(m, "QAccessible", None) for m in modules
+               if getattr(m, "QAccessible", None) is not None), None)
+    announce = next((getattr(m, "QAccessibleAnnouncementEvent", None) for m in modules
+                     if getattr(m, "QAccessibleAnnouncementEvent", None) is not None), None)
+    event = next((getattr(m, "QAccessibleEvent", None) for m in modules
+                  if getattr(m, "QAccessibleEvent", None) is not None), None)
+    return qa, announce, event
+
+
 def _announce(widget, text=None) -> bool:
     """Ask Qt to announce a status/result change to screen readers.
 
@@ -874,9 +902,9 @@ def _announce(widget, text=None) -> bool:
     message = text if text is not None else (
         widget.accessibleName() or widget.text() if hasattr(widget, "text") else "")
     message = str(message or "")
-    # PyQt6 does not expose QAccessibleEvent. Updating the accessible name and
-    # description makes Qt emit its own NameChanged/DescriptionChanged events,
-    # and focus moves to a result text/action provide a reliable fallback.
+    # Always update the accessible name/description and make sure result
+    # screens move focus to a meaningful action. That property change plus
+    # focus move is the fallback when the binding lacks QAccessible.
     if message:
         for setter, value in (("setAccessibleName", message),
                               ("setAccessibleDescription", message)):
@@ -885,10 +913,8 @@ def _announce(widget, text=None) -> bool:
             except (AttributeError, RuntimeError):
                 pass
     try:
-        import qt as _qt
-        qa = getattr(_qt, "QAccessible", None)
+        qa, announce_cls, event_cls = _accessible_backend()
         if qa is not None and qa.isActive():
-            announce_cls = getattr(_qt, "QAccessibleAnnouncementEvent", None)
             if announce_cls is not None and message:
                 event = announce_cls(widget, message)
                 if hasattr(event, "setPoliteness"):
@@ -897,7 +923,6 @@ def _announce(widget, text=None) -> bool:
                     except (AttributeError, TypeError):
                         pass
             else:
-                event_cls = getattr(_qt, "QAccessibleEvent", None)
                 if event_cls is None:
                     return bool(message)
                 event = event_cls(widget, qa.Event.Alert)
@@ -910,7 +935,7 @@ def _announce(widget, text=None) -> bool:
 
 def _announce_progress(widget, value: int) -> bool:
     """Announce a progress milestone without firing on every percentage tick."""
-    desc = f"{int(value)} percent complete"
+    desc = tr("{p0} percent complete", p0=int(value))
     try:
         widget.setAccessibleDescription(desc)
         return True

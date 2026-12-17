@@ -296,7 +296,14 @@ def _validate_tar_members(tar: tarfile.TarFile, dest: str):
         parts = os.path.normpath(os.path.relpath(path, dest)).split(os.sep)
         return any(os.sep.join(parts[:i]) in links for i in range(1, len(parts)))
 
-    for m in tar.getmembers():
+    members = tar.getmembers()
+    if len(members) > _MAX_TAR_MEMBERS:
+        raise RuntimeError("GE-Proton archive has too many members")
+    total_bytes = 0
+    for m in members:
+        total_bytes += max(0, int(m.size))
+        if total_bytes > _MAX_TAR_BYTES:
+            raise RuntimeError("GE-Proton archive is too large to extract safely")
         target = os.path.join(dest, m.name)
         if os.path.isabs(m.name) or not inside(os.path.normpath(target)) or through_link(target):
             raise RuntimeError(f"unsafe path in GE-Proton archive: {m.name!r}")
@@ -386,6 +393,11 @@ def _audit_extracted(root: str):
 
 # System tar is given this long to extract the multi-GB archive (seconds)
 TAR_TIMEOUT = 1800
+# A legitimate GE-Proton release is a few GB with thousands of files. These
+# generous caps stop a corrupt or swapped archive from exhausting the SD card
+# or inode table.
+_MAX_TAR_MEMBERS = 200000
+_MAX_TAR_BYTES = 8 * 1024 ** 3
 
 
 def _extract_atomically(tarball_path: str, dir_name: str,
@@ -415,8 +427,9 @@ def _extract_atomically(tarball_path: str, dir_name: str,
         with tarfile.open(tarball_path, "r:gz") as archive:
             _validate_tar_members(archive, staging)
         try:
-            r = subprocess.run(["tar", "--no-same-owner", "--no-same-permissions", "-xzf", tarball_path, "-C", staging],
-                               capture_output=True, text=True, timeout=TAR_TIMEOUT)
+            from proc import run as _run_group
+            r = _run_group(["tar", "--no-same-owner", "--no-same-permissions", "-xzf", tarball_path, "-C", staging],
+                           capture_output=True, text=True, timeout=TAR_TIMEOUT)
             ok = r.returncode == 0
             if not ok:
                 _log.warning("tar failed (%s): %s", r.returncode, r.stderr.strip()[-500:])

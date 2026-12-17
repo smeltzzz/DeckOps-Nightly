@@ -155,7 +155,8 @@ class ManagementUITests(unittest.TestCase):
                         self.assertGreater(actions[1], summary[3])
                         self.assertLessEqual(actions[3], card.height())
                         if card._appid is not None:
-                            self.assertEqual(card._img.text(), "NO ARTWORK\nAVAILABLE")
+                            self.assertTrue(card._img.text())
+                            self.assertNotIn("NO ARTWORK", card._img.text())
                         else:
                             art = card._img.pixmap()
                             self.assertIsNotNone(art)
@@ -210,7 +211,7 @@ class ManagementUITests(unittest.TestCase):
         self.assertEqual(self.screen._columns, 3, (self.stack.width(), self.screen.width(), self.screen._scroll.viewport().width(), self.screen._scroll.widget().width()))
         self.assertEqual(len(self.screen._cards), 7)
         self.assertEqual(self.screen._cards[0]._state_label.text(), "NOT FOUND")
-        self.assertIn("Add Games", [b.text() for b in self.buttons(self.screen._cards[0])])
+        self.assertIn("Find Game", [b.text() for b in self.buttons(self.screen._cards[0])])
         for button in self.buttons(self.screen):
             if button.parent() == self.screen._cards[0]._btn_bar:
                 continue

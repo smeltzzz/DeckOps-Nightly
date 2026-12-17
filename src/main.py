@@ -144,7 +144,15 @@ def _ensure_qt6():
                               "--title=DeckOps", "--text=Updating DeckOps components...", "--width=320"],
                              stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        ok = subprocess.run([pip, "install", "--quiet", "--disable-pip-version-check", "PyQt6"],
+        # Prefer the pinned requirement shipped beside the app; an old or
+        # hand-run venv without that file still falls back to the package name.
+        try:
+            req = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(pip))),
+                               "requirements.txt")
+        except AttributeError:
+            req = ""
+        spec = ["-r", req] if req and os.path.exists(req) else ["PyQt6"]
+        ok = subprocess.run([pip, "install", "--quiet", "--disable-pip-version-check", *spec],
                             capture_output=True, timeout=900).returncode == 0
         # A wheel that installs but can't load the platform plugin would abort the app, so try it in a child
         if ok and subprocess.run([sys.executable, "-c", "from PyQt6.QtWidgets import QApplication; QApplication([])"],
@@ -195,7 +203,10 @@ try:
         os.environ.pop("DECKOPS_HIGH_CONTRAST", None)
     os.environ.setdefault("DECKOPS_LOCALE", _cfg.get_language())
 except Exception:
-    get_logger(__name__).warning("could not apply UI scale", exc_info=True)
+    try:
+        get_logger(__name__).warning("could not apply UI scale", exc_info=True)
+    except Exception:
+        pass  # a missing config/logging helper must not block startup
 
 from ui_qt import run
 

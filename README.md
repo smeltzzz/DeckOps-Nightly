@@ -93,7 +93,7 @@ In **Game Library**, choose **Update Games** to check and repair the mod-client 
 
 Each update also installs the latest GE-Proton. DeckOps then removes GE-Proton versions it installed earlier, keeping the current one and the one before it. It never removes a version that a game, shortcut or the other DeckOps build still uses, or one you installed yourself.
 
-If something fails, the result screen shows what needs attention and offers **Retry Failed Updates**. **Stop After Current Step** waits for the active operation to finish; it does not interrupt a download or installation in the middle of a write. Completed changes are kept. If a save backup is incomplete, you can decline before game files or Steam settings change.
+If something fails, the result screen shows what needs attention and offers **Retry Failed Updates**. **Stop Update** stops the active download or installer and reports what finished; completed changes are kept, and you can retry the remaining work. **Stop Install** works the same way during setup. If a save backup is incomplete, you can decline before game files or Steam settings change.
 
 ---
 
@@ -117,8 +117,8 @@ Supported game modes receive `gpad_stick_deadzone_min "0.05"` and `gpad_stick_de
 | Player Name | Your name in existing CoD4x setups, IW4x, and Plutonium offline. |
 | FPS and FOV | **Apply 90 FPS / 90 FOV** writes both into the game configs of MW1 (campaign and multiplayer), MW2 and MW3 multiplayer, WaW, BO1, and BO2 (every mode); nothing else in those files changes. The MW2 and MW3 campaigns (64-bit Steam builds) ignore their config files, so that button does nothing for them. Their FOV is set to 90 automatically every time you start the game (`fovwatch.py`). Their FPS is set by the **MW2/MW3 FPS Limit** button, which limits the frame rate to 90 with DXVK in the launch option (it closes Steam when you change it). |
 | Shader Cache (LCD only) | Clears the shader cache of every game you have set up. |
-| Text & UI Size | Scales the whole interface to 100%, 115% or 125%. Close and reopen DeckOps to apply the change. |
-| Contrast & Motion | High contrast uses a stronger black/white palette and applies after reopening DeckOps. Reduced motion stops animated busy dots and pulsing progress bars immediately. |
+| Text & UI Size | Scales the whole interface to 100%, 115% or 125%. Close and reopen DeckOps, or choose **Restart DeckOps**, to apply the change. |
+| Contrast & Motion | High contrast uses a stronger black/white palette and applies after restarting DeckOps (the Accessibility window offers **Restart DeckOps**). Reduced motion stops animated busy dots and pulsing progress bars immediately. |
 | Field Guide | Reopens the setup-complete notes with the launch steps and safety guidance for your configured games. |
 | Updates & Logs | **Check for Updates** looks for a new DeckOps version. **Copy Log** and **View Log** show what DeckOps has done, for bug reports. |
 | Full Uninstall | Removes DeckOps from your games and Steam while keeping save backups and unrelated Plutonium data. If Stable is also installed, shared game files and Steam settings stay in place. Set up the same games and Offline Mode in Stable first; uninstall stops rather than leave games pointing at missing configuration. Unverified mods and player data are kept. |

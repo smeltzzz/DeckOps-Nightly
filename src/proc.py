@@ -96,7 +96,10 @@ def wait(proc, timeout=None, poll: float = 0.1):
     try:
         while True:
             if token is not None:
-                token.check()
+                # A subprocess may legitimately run or wait for user input
+                # longer than a download's stall allowance. Honor cancellation
+                # and the operation deadline, not the transfer stall clock.
+                token.check(include_stall=False)
             wait_for = poll
             if deadline is not None:
                 left = deadline - time.monotonic()
@@ -127,7 +130,7 @@ def run(cmd, *, timeout=None, check=False, **kwargs):
     try:
         while True:
             if token is not None:
-                token.check()
+                token.check(include_stall=False)
             wait_for = 0.1
             if deadline is not None:
                 left = deadline - time.monotonic()

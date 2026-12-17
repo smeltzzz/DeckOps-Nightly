@@ -265,7 +265,12 @@ if "$VENV_PYTHON" -c "from PyQt6.QtWidgets import QApplication" &>/dev/null; the
     success "PyQt6 (Qt $("$VENV_PYTHON" -c "from PyQt6.QtCore import QT_VERSION_STR; print(QT_VERSION_STR)")) already installed."
 else
     info "Installing PyQt6 (this will take about a minute)..."
-    if "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check PyQt6; then
+    if [ -f "$INSTALL_DIR/requirements.txt" ]; then
+        QT6_PIP_ARGS=(-r "$INSTALL_DIR/requirements.txt")
+    else
+        QT6_PIP_ARGS=(PyQt6)
+    fi
+    if "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check "${QT6_PIP_ARGS[@]}"; then
         # A wheel that installs but can't load its platform plugin here would crash the app
         # With no display (an SSH or TTY install) opening a real window can't work
         # whatever the wheel is like, which used to uninstall PyQt6 for good. Check
@@ -286,7 +291,12 @@ fi
 
 if [ "$QT6_OK" = 0 ] && ! "$VENV_PYTHON" -c "from PyQt5.QtWidgets import QApplication" &>/dev/null; then
     info "Installing PyQt5..."
-    "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check PyQt5 \
+    if [ -f "$INSTALL_DIR/requirements-pyqt5.txt" ]; then
+        QT5_PIP_ARGS=(-r "$INSTALL_DIR/requirements-pyqt5.txt")
+    else
+        QT5_PIP_ARGS=(PyQt5)
+    fi
+    "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check "${QT5_PIP_ARGS[@]}" \
         || die "Failed to install PyQt6 or PyQt5. Check your internet connection and try again."
     success "PyQt5 installed."
 fi

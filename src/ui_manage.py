@@ -108,7 +108,8 @@ def _confirm_game_update(parent, selected, extras=()):
     groups = {}
     for key, gd, game in selected:
         groups.setdefault(gd['base'], []).append(
-            tr(f"{KEY_MODE_LABEL.get(key, key)} ({game.get('source', 'steam')})"))
+            tr("{p0} ({p1})", p0=KEY_MODE_LABEL.get(key, key),
+               p1=game.get("source", "steam")))
     lines = [f"• {title} — {', '.join(modes)}" for title, modes in groups.items()]
     msg = QMessageBox(parent)
     msg.setWindowTitle(tr("Update Games"))
@@ -373,8 +374,9 @@ class ManagementCard(QFrame):
             ik = []
             ready = bool(cfg.get_offline_mode())
             missing = []
-            state = "Ready" if ready else "Not set up"
-            detail = "Offline launcher and bot matches" if ready else "Add the offline launcher"
+            state = tr("Ready") if ready else tr("Not set up")
+            detail = (tr("Offline launcher and bot matches") if ready
+                      else tr("Add the offline launcher"))
         else:
             modes = _card_modes(keys, installed)
             ik = [k for k in keys if k in installed]
@@ -383,14 +385,17 @@ class ManagementCard(QFrame):
             missing = [k for k in modes if k in installed and k not in ready_keys]
             ready = bool(ready_keys)
             if not ik:
-                state, detail = "Not found", "Game files not detected"
+                state, detail = tr("Not found"), tr("Game files not detected")
             elif len(ready_keys) == len(modes):
-                state, detail = "Ready", "All detected modes set up"
+                state, detail = tr("Ready"), tr("All detected modes set up")
             else:
-                state = "Partial" if ready else "Not set up"
-                detail = f"{len(ready_keys)} of {len(modes)} modes ready"
+                state = tr("Partial") if ready else tr("Not set up")
+                detail = tr("{p0} of {p1} modes ready",
+                            p0=len(ready_keys), p1=len(modes))
                 if missing:
-                    detail += " · " + ", ".join(KEY_MODE_LABEL.get(k, k) for k in missing) + " to set up"
+                    detail += " · " + tr(
+                        "{p0} to set up",
+                        p0=", ".join(KEY_MODE_LABEL.get(k, k) for k in missing))
 
         border_color = color if state == "Ready" else (C_TREY if ik or self._is_lan else C_LINE)
         self.setStyleSheet(
@@ -431,9 +436,15 @@ class ManagementCard(QFrame):
         self._img = QLabel(img_container)
         self._img.setFixedSize(_LIBRARY_COVER_W, _LIBRARY_COVER_H)
         self._img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._img.setFont(font(10, True))
+        self._img.setFont(font(22, True, display=True))
         self._img.setWordWrap(True)
-        self._img.setText(tr("NO ARTWORK\nAVAILABLE"))
+        # A calm per-game monogram until the cached cover arrives. "NO ARTWORK
+        # AVAILABLE" repeated across the whole library made an offline or
+        # first-run screen look broken rather than simply not cached yet.
+        _monogram = {7940: "MW1", 10190: "MW2", 42690: "MW3", 42680: "MW3",
+                     10090: "WAW", 42700: "BO1", 202990: "BO2", 202970: "BO2"}
+        self._img.setText(_monogram.get(self._appid, "DECKOPS"))
+        self._img.setAccessibleName(tr("Placeholder cover"))
         self._img.setStyleSheet(f"color:{C_DIM};background:transparent;border:none;")
         self._dim_art = state != "Ready"
         self._img_container = img_container
@@ -444,14 +455,14 @@ class ManagementCard(QFrame):
         il = QVBoxLayout(info); il.setContentsMargins(0, 0, 0, 0); il.setSpacing(4)
         name = gd["base"].replace("Call of Duty 4: Modern Warfare", "Modern Warfare 1")
         name = name.replace("Call of Duty: ", "")
-        if self._is_lan: name = "Offline Mode"
+        if self._is_lan: name = tr("Offline Mode")
         title = _lbl(name, FONT_ACTION, C_TEXT, bold=True, align=Qt.AlignmentFlag.AlignLeft)
         self._title_label = title
         il.addWidget(title)
         self._state_label = _lbl(state.upper(), FONT_BODY,
                                   color if state == "Ready" else C_TREY if ik or self._is_lan else C_DIM,
                                   bold=True, align=Qt.AlignmentFlag.AlignLeft, wrap=False)
-        self._state_label.setAccessibleName(tr(f"{name}: {state}"))
+        self._state_label.setAccessibleName(tr("{p0}: {p1}", p0=name, p1=state))
         il.addWidget(self._state_label)
         summary = _lbl(detail, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         self._summary_label = summary
@@ -475,12 +486,14 @@ class ManagementCard(QFrame):
         self._buttons = []
 
         def _card_btn(text, bg, stretch=1, tip=None):
-            b = _btn(text, bg, size=FONT_ACTION, h=BTN_MIN_H)
+            label = tr(text)
+            b = _btn(label, bg, size=FONT_ACTION, h=BTN_MIN_H)
             b.setStyleSheet(b.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             b.setMinimumWidth(0)
-            b.setAccessibleName(tr(f"{name}: {text}"))
+            b.setAccessibleName(tr("{p0}: {p1}", p0=name, p1=label))
             if tip:
+                tip = tr(tip)
                 b.setToolTip(tip)
                 b.setAccessibleDescription(tip)
             bb.addWidget(b, stretch)
@@ -507,7 +520,8 @@ class ManagementCard(QFrame):
             b = _card_btn("Get Free MW3", C_IW, tip="Get the free MW3 Dedicated Server from Steam")
             b.clicked.connect(lambda: on_add_ds(gd))
         elif not ik:
-            b = _card_btn("Add Games", C_DARK_BTN)
+            b = _card_btn("Find Game", C_DARK_BTN,
+                          tip="Find this game's files or add it from Steam")
             if on_add_games: b.clicked.connect(on_add_games)
         else:
             # Ready, or every detected mode ready with some game files missing:
@@ -742,6 +756,7 @@ class ManagementScreen(QWidget):
 
     def _show_grid_message(self, text):
         """Centered loading/error state in the Library's main area, not just the footer."""
+        text = tr(text)
         while self._grid.count():
             item = self._grid.takeAt(0)
             if item.widget():
@@ -756,14 +771,27 @@ class ManagementScreen(QWidget):
                              Qt.AlignmentFlag.AlignCenter)
         self._grid_message = msg
 
+    def _set_update_enabled(self, enabled, tip=None):
+        """Enable/disable Update Games without stranding focus on it."""
+        if not enabled:
+            try:
+                if QApplication.focusWidget() is self._game_update_btn:
+                    self._toolbar_buttons[0].setFocus(Qt.FocusReason.OtherFocusReason)
+            except (AttributeError, RuntimeError):
+                pass
+        self._game_update_btn.setEnabled(enabled)
+        if tip is None:
+            tip = "" if enabled else tr("No configured mod-client modes to update yet.")
+        self._game_update_btn.setToolTip(tip)
+
     def _refresh(self):
         if getattr(self, "_scanning", False): return
         self._scanning = True
         self._scan_again_btn.setVisible(False)
-        self._game_update_btn.setEnabled(False)
+        self._set_update_enabled(False, tr("Scanning for configured games..."))
         if not self.installed:
             self._status.setText(tr("Loading games..."))
-            self._show_grid_message("Scanning for games...")
+            self._show_grid_message(tr("Scanning for games..."))
         self._scan_sigs = _Sigs()
         self._scan_sigs.done.connect(self._on_scanned)
         try:
@@ -784,8 +812,8 @@ class ManagementScreen(QWidget):
     def _on_scanned(self, ok):
         self._scanning = False
         self._last_scan_at = time.monotonic()
-        self._game_update_btn.setEnabled(True)
-        if self._status.text() == "Loading games...": self._status.setText("")
+        if self._status.text() == tr("Loading games..."):
+            self._status.setText("")
         if ok:
             self.installed = self._scanned
             self._rebuild()
@@ -820,11 +848,15 @@ class ManagementScreen(QWidget):
                     self._deadzone_running = False
                     inhibit.stop()
         else:
+            # A failed scan leaves the previous file list unknown. Keep Update
+            # Games available only when there is configured setup to update.
+            has_setup = bool(cfg.get_setup_games())
+            self._set_update_enabled(has_setup)
             # This message is shown on the Library itself: offer the retry here.
             self._status.setText(tr("Couldn't scan for games. Check that Steam is installed, then try again."))
             self._show_grid_message(
-                "Couldn't scan for games. Check that Steam is installed, "
-                "then choose Scan Again.")
+                tr("Couldn't scan for games. Check that Steam is installed, "
+                   "then choose Scan Again."))
             self._scan_again_btn.setVisible(True)
 
     def _card_focus(self):
@@ -860,6 +892,7 @@ class ManagementScreen(QWidget):
         ) for gd in games]
         self._columns = 0
         self._layout_cards()
+        self._sync_update_action()
         # Toolbar, then the card actions in grid (row-major) order, then the footer
         _chain_focus(self._focus_order())
         if where is not None and self._cards:
@@ -873,6 +906,14 @@ class ManagementScreen(QWidget):
             self.focus_target().setFocus(Qt.FocusReason.OtherFocusReason)
         elif self.isVisible():
             _ensure_focus_in(self)
+
+    def _sync_update_action(self):
+        """Update Games needs at least one configured mode to act on."""
+        try:
+            selected, _ = _update_selection(self.installed)
+        except Exception:
+            selected = []
+        self._set_update_enabled(bool(selected))
 
     def _restore_scroll(self, value):
         try:
@@ -1762,12 +1803,12 @@ class SetupCompleteScreen(QWidget):
             return
         revisit = bool(getattr(self, "_revisit", False))
         self._revisit = False
-        self._heading.setText("FIELD GUIDE" if revisit else "SETUP COMPLETE")
+        self._heading.setText(tr("FIELD GUIDE") if revisit else tr("SETUP COMPLETE"))
         self._intro.setText(
-            "These launch notes stay here. Open Settings, then Field Guide, whenever "
-            "you need them again." if revisit else
-            "DeckOps set up controller layouts, GE-Proton and display settings. "
-            "Open Steam or return to Game Mode to play.")
+            tr("These launch notes stay here. Choose Back to return, and open "
+               "Settings, then Field Guide, whenever you need them again.") if revisit else
+            tr("DeckOps set up controller layouts, GE-Proton and display settings. "
+               "Open Steam or return to Game Mode to play."))
         self._continue_btn.setText(LABELS["continue_to_library"])
         is_lcd = cfg.is_lcd()
         self._lcd_div.setVisible(is_lcd)
@@ -1939,13 +1980,17 @@ class ConfigureScreen(QWidget):
         self._settings_cols.setVerticalSpacing(16)
         self._status_labels = {}
         self._task_buttons = []
+        # The values already applied to this process, so the dialog can offer
+        # a restart only when a change needs one.
+        self._applied_scale = cfg.get_ui_scale()
+        self._applied_contrast = cfg.get_high_contrast()
 
         def _panel(name, title, color=C_TEXT, frame_style=None):
             panel = QFrame(); panel.setObjectName(name)
             panel.setStyleSheet(frame_style or
                                 f"QFrame#{name}{{background:{C_CARD};border:1px solid {C_LINE};border-radius:8px;}}")
             col = QVBoxLayout(panel); col.setContentsMargins(14,10,14,12); col.setSpacing(6)
-            col.addWidget(_lbl(title, 13, color, bold=True, align=Qt.AlignmentFlag.AlignLeft))
+            col.addWidget(_lbl(tr(title), 13, color, bold=True, align=Qt.AlignmentFlag.AlignLeft))
             return panel, col
 
         def _status(col, section):
@@ -1958,12 +2003,12 @@ class ConfigureScreen(QWidget):
 
         def _desc(col, text):
             """The small grey line under an action."""
-            lbl = _lbl(text, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
+            lbl = _lbl(tr(text), FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
             col.addWidget(lbl)
             return lbl
 
         def _action(col, text, slot, desc=None, task=True, color=C_DARK_BTN):
-            b = _btn(text, color, size=FONT_ACTION, h=BTN_MIN_H)
+            b = _btn(tr(text), color, size=FONT_ACTION, h=BTN_MIN_H)
             b.setMinimumWidth(0)
             b.clicked.connect(slot)
             col.addSpacing(4)
@@ -2113,13 +2158,20 @@ class ConfigureScreen(QWidget):
                                 size=FONT_ACTION, h=BTN_MIN_H)
         self._motion_btn.clicked.connect(self._toggle_reduce_motion)
         self._a11y_status = _StatusLabel(FONT_BODY, C_DIM)
+        self._restart_btn = _btn(tr("Restart DeckOps"), C_TREY,
+                                 size=FONT_ACTION, h=BTN_MIN_H)
+        self._restart_btn.setAccessibleName(tr("Restart DeckOps to apply display changes"))
+        self._restart_btn.clicked.connect(self._restart_for_preferences)
+        self._restart_btn.setVisible(False)
         close_a11y = _btn(tr("Close"), C_IW, size=FONT_ACTION, h=BTN_MIN_H)
         close_a11y.clicked.connect(self._a11y_dialog.accept)
-        for w in (self._scale_btn, self._contrast_btn, self._motion_btn):
+        for w in (self._scale_btn, self._contrast_btn, self._motion_btn,
+                  self._restart_btn):
             al.addWidget(w)
         al.addWidget(self._a11y_status)
         al.addWidget(close_a11y)
-        _chain_focus([self._scale_btn, self._contrast_btn, self._motion_btn, close_a11y])
+        _chain_focus([self._scale_btn, self._contrast_btn, self._motion_btn,
+                      self._restart_btn, close_a11y])
         guide_btn = _btn(tr("Field Guide"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         guide_btn.setAccessibleName(tr("Open Field Guide"))
         guide_btn.clicked.connect(self._open_field_guide)
@@ -2178,6 +2230,13 @@ class ConfigureScreen(QWidget):
         # via their tooltips instead of creating horizontal scrolling.
         for panel in (self._maint_panel, self._tweaks_panel, self._support_panel, danger):
             for button in panel.findChildren(QPushButton):
+                # The Save button shares a row with the stretching name input.
+                # Ignored in that row lets the input keep its full width and
+                # pushes Save outside the panel; keep Save's real width instead.
+                if button is self._save_name_btn:
+                    button.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+                    button.setStyleSheet(button.styleSheet().replace("padding:0 18px;", "padding:0 6px;"))
+                    continue
                 button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
                 button.setStyleSheet(button.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
         self._active_status = self._status_labels["maintenance"]
@@ -2320,7 +2379,7 @@ class ConfigureScreen(QWidget):
 
     def _sync_auto_deadzone(self):
         enabled = cfg.get_auto_deadzone()
-        text = f"Auto deadzone on Library open: {'ON' if enabled else 'OFF'}"
+        text = tr("Auto deadzone on Library open: {p0}", p0='ON' if enabled else 'OFF')
         self._auto_deadzone_btn.setText(text)
         self._auto_deadzone_btn.setAccessibleName(text)
         self._auto_deadzone_btn.setStyleSheet(_button_style(C_IW if enabled else C_DARK_BTN))
@@ -2371,22 +2430,34 @@ class ConfigureScreen(QWidget):
         self._motion_btn.setAccessibleName(
             tr("Reduced motion: {p0}. Activate to change.", p0='on' if rm else 'off'))
         self._motion_btn.setStyleSheet(_button_style(C_IW if rm else C_DARK_BTN))
+        needs_restart = (cfg.get_ui_scale() != self._applied_scale
+                         or cfg.get_high_contrast() != self._applied_contrast)
+        self._restart_btn.setVisible(needs_restart)
+
+    def _restart_for_preferences(self):
+        if (getattr(self, "_settings_running", False)
+                or getattr(self, "_updating", False) or inhibit.busy()):
+            self._a11y_status.setText(
+                tr("Wait for the current task to finish before restarting DeckOps."))
+            return
+        self._a11y_dialog.accept()
+        self._relaunch()
 
     def _toggle_high_contrast(self):
         cfg.set_high_contrast(not cfg.get_high_contrast())
         self._sync_accessibility()
-        self._a11y_status.setText("High contrast set to " +
-                                  ("ON. Close and reopen DeckOps to apply it."
-                                   if cfg.get_high_contrast() else
-                                   "Standard. Close and reopen DeckOps to apply it."))
+        self._a11y_status.setText(
+            tr("High contrast is ON. Close and reopen DeckOps to apply it.")
+            if cfg.get_high_contrast() else
+            tr("Standard contrast is ON. Close and reopen DeckOps to apply it."))
 
     def _toggle_reduce_motion(self):
         cfg.set_reduce_motion(not cfg.get_reduce_motion())
         self._sync_accessibility()
-        self._a11y_status.setText("Reduced motion is now " +
-                                  ("ON. Animated busy dots and pulsing bars are stopped."
-                                   if cfg.get_reduce_motion() else
-                                   "OFF. Busy animations are shown again."))
+        self._a11y_status.setText(
+            tr("Reduced motion is ON. Animated busy dots and pulsing bars are stopped.")
+            if cfg.get_reduce_motion() else
+            tr("Reduced motion is OFF. Busy animations are shown again."))
 
     def _sync_ui_scale(self):
         scale = cfg.get_ui_scale()
@@ -2400,6 +2471,7 @@ class ConfigureScreen(QWidget):
         next_scale = cfg.next_ui_scale(cfg.get_ui_scale())
         cfg.set_ui_scale(next_scale)
         self._sync_ui_scale()
+        self._sync_accessibility()
         self._a11y_status.setText(
             tr("Text and interface size set to {p0}%. Close and reopen DeckOps to apply it.", p0=round(next_scale * 100)))
 
@@ -2407,10 +2479,12 @@ class ConfigureScreen(QWidget):
         cfg.set_auto_deadzone(not cfg.get_auto_deadzone())
         self._sync_auto_deadzone()
         st = self._use_status("tweaks")
-        st.setText("Automatic deadzone changes are now " +
-                   ("ON. The defaults are applied when Game Library opens."
-                    if cfg.get_auto_deadzone() else
-                    "OFF. The current values and Re-apply Deadzone still work."))
+        st.setText(
+            tr("Automatic deadzone changes are now ON. "
+               "The defaults are applied when Game Library opens.")
+            if cfg.get_auto_deadzone() else
+            tr("Automatic deadzone changes are now OFF. "
+               "The current values and Re-apply Deadzone still work."))
 
     def _settings_task(self, s):
         """
@@ -3357,7 +3431,9 @@ class UpdateScreen(QWidget):
         self.retry_btn.setMaximumWidth(260)
         self.retry_btn.setVisible(False)
         self.retry_btn.clicked.connect(self._retry_failed)
-        self.stop_btn = _btn(tr("Stop After Current Step"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self.stop_btn = _btn(tr("Stop Update"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self.stop_btn.setAccessibleName(tr("Stop update"))
+        self.stop_btn.setToolTip(tr("Stop the current download or installer now; completed changes are kept."))
         self.stop_btn.setVisible(False)
         self.stop_btn.clicked.connect(self._request_stop)
         actions.addStretch()
@@ -3411,17 +3487,18 @@ class UpdateScreen(QWidget):
         if bucket and bucket != getattr(self, "_a11y_bucket", 0):
             self._a11y_bucket = bucket
             _announce_progress(self.bar, self.bar.value())
-        self.cur.setText(tr("Stopping after current step - {p0}", p0=message)
+        self.cur.setText(tr("Stopping update - {p0}", p0=message)
                          if self._stop_requested.is_set() else message)
 
     def _request_stop(self):
         self._stop_requested.set()
+        self._cancelled = True
         token = getattr(self, "_net_token", None)
         if token is not None and hasattr(token, "cancel"):
             token.cancel()
         self._steam_closed.set()  # also release the Plutonium confirmation wait
         self.stop_btn.setEnabled(False)
-        self.cur.setText(tr("Stopping safely; completed changes will be kept..."))
+        self.cur.setText(tr("Stopping update safely; completed changes will be kept..."))
 
     def _wait_for_plutonium(self):
         if self._stop_requested.is_set():
@@ -3568,13 +3645,14 @@ class UpdateScreen(QWidget):
         self.bar.setFormat(tr("%p% reached"))
         self.cur.setStyleSheet(f"color:{C_TREY};background:transparent;")
         self.retry_btn.setVisible(bool(self._failed_games))
-        if self._cancelled:
+        if self._cancelled or self._stop_requested.is_set():
+            self._cancelled = True
             if not self._did_work:
                 self.cur.setText(tr("Update cancelled before changing game files or settings."))
             elif self._failed_games:
-                self.cur.setText(tr("Stopped after the current step. Completed changes were kept; retry remaining work."))
+                self.cur.setText(tr("Update stopped. Completed changes were kept; retry remaining work."))
             else:
-                self.cur.setText(tr("Stopped after the current step. Completed changes were kept."))
+                self.cur.setText(tr("Update stopped. Completed changes were kept."))
         elif self._failed_games:
             names = ", ".join(dict.fromkeys(gd["base"] for _, gd, _ in self._failed_games))
             self.cur.setText(tr("Update incomplete: {p0}. Retry failed modes or check the log.", p0=names))
@@ -3928,7 +4006,7 @@ class UpdateScreen(QWidget):
                 self._cancelled = True
                 self._failed_games.extend(self.selected[idx:])
                 self._pending_games = []
-                self._s.log.emit(f"Stopped safely. {total - idx} mode(s) remain; retry to finish.")
+                self._s.log.emit(f"Update stopped. {total - idx} mode(s) remain; retry to finish.")
                 break
             if not game:
                 self._failed_games.append((key, gd, game))

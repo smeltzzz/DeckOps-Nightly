@@ -88,7 +88,7 @@ class SetupScreen(QWidget):
         # Intro and the select buttons share one row so the list keeps its height at 800x500
         selrow = QHBoxLayout(); selrow.setSpacing(8)
         intro_col = QVBoxLayout(); intro_col.setSpacing(2)
-        self.intro = _lbl(self._INTRO, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
+        self.intro = _lbl(tr(self._INTRO), FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         intro_col.addWidget(self.intro)
         # Only while the list can actually scroll (a static hint was wrong when it couldn't)
         self.scroll_hint = _lbl(tr("Scroll for more games"), FONT_BODY, C_DIM,
@@ -98,7 +98,7 @@ class SetupScreen(QWidget):
         selrow.addLayout(intro_col, 1)
         self._select_btns = []
         for _txt, _on in (("Select All", True), ("Select None", False)):
-            _b = _btn(_txt, C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+            _b = _btn(tr(_txt), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
             _b.setMinimumWidth(max(120, _b.sizeHint().width()))
             _b.clicked.connect(lambda _c, v=_on: self._set_all(v))
             selrow.addWidget(_b)
@@ -274,7 +274,7 @@ class SetupScreen(QWidget):
         return tr("scan.found_summary", p0=game_text, p1=mode_text)
 
     def _scan_problem(self, text, folder):
-        self.intro.setText(self._INTRO)
+        self.intro.setText(tr(self._INTRO))
         self.intro.setStyleSheet(f"color:{C_DIM};background:transparent;")
         self.scan_status.setText(text)
         self.scan_status.setStyleSheet(f"color:{C_TREY};background:transparent;")
@@ -290,11 +290,12 @@ class SetupScreen(QWidget):
         self._folder_btn.setEnabled(True); self.inst_btn.setEnabled(True)
         if self._scan_error:
             self._scan_problem(
-                "Game scan couldn't finish. Try again" +
-                (", or choose a game folder manually." if self.steam_root else
-                 " after opening Steam once."), folder=bool(self.steam_root))
+                tr("Game scan couldn't finish. Try again, or choose a game folder manually.")
+                if self.steam_root else
+                tr("Game scan couldn't finish. Try again after opening Steam once."),
+                folder=bool(self.steam_root))
         elif not steam_found:
-            self._scan_problem("Steam not found. Install Steam and open it once, then scan again.",
+            self._scan_problem(tr("Steam not found. Install Steam and open it once, then scan again."),
                                folder=False)
         else:
             merged = self._merged or {}
@@ -312,11 +313,12 @@ class SetupScreen(QWidget):
             self.own_installed = {**own, **folder_found}
             installed = {**self.steam_installed, **self.own_installed}
             if not installed:
-                self._scan_problem("No supported games found. If your games are in a custom "
-                                   "folder, use Choose Folder.", folder=True)
+                self._scan_problem(tr("No supported games found. If your games are in a custom "
+                                      "folder, use Choose Folder."), folder=True)
             else:
                 self.scan_box.setVisible(False)
-                self.intro.setText(tr(f"{self._found_text(installed)} {self._INTRO}"))
+                self.intro.setText(tr("{p0} {p1}", p0=self._found_text(installed),
+                                      p1=tr(self._INTRO)))
                 self.intro.setStyleSheet(f"color:{C_TEXT};background:transparent;")
         self._build()
         _focus_first([self.inst_btn, self.rescan_btn, self._folder_btn, self.back])
@@ -373,7 +375,7 @@ class SetupScreen(QWidget):
                          align=Qt.AlignmentFlag.AlignLeft)
             title.setAccessibleName(gd["base"])
             outer.addWidget(title)
-            outer.addWidget(_lbl(tr(f"{source_text} · {_active_client(gd)}"), FONT_BODY, C_DIM,
+            outer.addWidget(_lbl(tr("{p0} · {p1}", p0=source_text, p1=_active_client(gd)), FONT_BODY, C_DIM,
                                  align=Qt.AlignmentFlag.AlignLeft))
             modes = QHBoxLayout(); modes.setSpacing(12)
             for key in keys:
@@ -394,7 +396,7 @@ class SetupScreen(QWidget):
                     cb.setToolTip(tr("Already set up. Use Game Options > Reinstall Game "
                                   "to set this mode up again."))
                 else:
-                    cb.setAccessibleName(tr(f"{gd['base']} · {mode} · {mode_source}"))
+                    cb.setAccessibleName(tr("{p0} · {p1} · {p2}", p0=gd['base'], p1=mode, p2=mode_source))
                     cb.setToolTip(cb.accessibleName())
                 cb.setFont(font(FONT_ACTION))
                 if configured:
@@ -960,9 +962,9 @@ class _BaseInstallScreen(QWidget):
         log_btn = _btn(tr("Copy Log"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); log_btn.setMinimumWidth(130)
         log_btn.clicked.connect(lambda: _copy_log_to_clipboard(self._log_status))
         self.copy_log_btn = log_btn
-        self.stop_btn = _btn(tr("Stop"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
-        self.stop_btn.setAccessibleName(tr("Stop after the current download"))
-        self.stop_btn.setToolTip(tr("Stop after the current download; completed work is kept."))
+        self.stop_btn = _btn(tr("Stop Install"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self.stop_btn.setAccessibleName(tr("Stop installation"))
+        self.stop_btn.setToolTip(tr("Stop the current download or installer now; completed work is kept."))
         self.stop_btn.clicked.connect(self._cancel_install)
         self.stop_btn.setVisible(False)
         lr = QHBoxLayout(); lr.setSpacing(8); lr.addStretch()
@@ -1485,6 +1487,9 @@ class _BaseInstallScreen(QWidget):
             def _skip_check():
                 if self._dg_skip:
                     raise _DowngradeSkipped()
+                token = getattr(self, "_net_token", None)
+                if token is not None and token.is_cancelled():
+                    raise DownloadCancelled()
 
             def _on_qr(qr):
                 _skip_check(); self._s.iw5_qr_show.emit(qr)
@@ -1526,7 +1531,9 @@ class _BaseInstallScreen(QWidget):
                             on_progress=lambda m, _p=_dp: _on_qr_progress(m, _p),
                             on_log=_on_qr_log,
                             username=captured_user,
-                            cancel=lambda: self._dg_skip,
+                            cancel=lambda: (self._dg_skip or
+                                            bool(getattr(self, "_net_token", None)
+                                                 and self._net_token.is_cancelled())),
                         )
                         if result is None:
                             self._s.log.emit(f"✗  Depot {depot_id} download failed.")
@@ -1766,10 +1773,10 @@ class _BaseInstallScreen(QWidget):
             msg.setWindowTitle(tr("{p0} — Download Failed", p0=label))
             msg.setTextFormat(Qt.TextFormat.RichText)
             msg.setText(
-                tr(f"<b>{html.escape(label)}</b> download failed after multiple attempts.<br><br>"
-                f"{html.escape(error_msg)}<br><br>"
-                "Retry now, download the file yourself, or skip this game. "
-                "A skipped game will appear in the final results and can be retried.")
+                tr("<b>{p0}</b> download failed after multiple attempts.<br><br>"
+                   "{p1}<br><br>Retry now, download the file yourself, or skip this game. "
+                   "A skipped game will appear in the final results and can be retried.",
+                   p0=html.escape(label), p1=html.escape(error_msg))
             )
             retry_btn = msg.addButton(tr("Retry"), QMessageBox.ButtonRole.AcceptRole)
             manual_btn = msg.addButton(tr("Download Manually"), QMessageBox.ButtonRole.ActionRole)
@@ -1807,13 +1814,15 @@ class _BaseInstallScreen(QWidget):
             msg.setWindowTitle(tr("{p0} — Download Failed", p0=label))
             msg.setTextFormat(Qt.TextFormat.RichText)
             msg.setText(
-                tr(f"<b>{html.escape(label)}</b> could not be downloaded automatically.<br><br>"
-                f'Download it manually here:<br>'
-                f'<a href="{html.escape(url, quote=True)}">{html.escape(url)}</a><br><br>'
-                f'Then place <b>{html.escape(filename)}</b> in:<br>'
-                f'<code>{html.escape(dest_folder)}</code><br><br>'
-                f'Click <b>Open Folder</b> to open the destination, then '
-                f'<b>I\'ve Placed It</b> when the file is in place.')
+                tr("<b>{p0}</b> could not be downloaded automatically.<br><br>"
+                   "Download it manually here:<br>"
+                   "<a href=\"{p1}\">{p1}</a><br><br>"
+                   "Then place <b>{p2}</b> in:<br>"
+                   "<code>{p3}</code><br><br>"
+                   "Click <b>Open Folder</b> to open the destination, then "
+                   "<b>I've Placed It</b> when the file is in place.",
+                   p0=html.escape(label), p1=html.escape(url, quote=True),
+                   p2=html.escape(filename), p3=html.escape(dest_folder))
             )
             open_btn = msg.addButton(tr("Open Folder"), QMessageBox.ButtonRole.ActionRole)
             done_btn = msg.addButton(tr("I've Placed It"), QMessageBox.ButtonRole.AcceptRole)
@@ -1859,7 +1868,9 @@ class _BaseInstallScreen(QWidget):
                 "Installation complete!\n\n"
                 "If you enjoy these mods, please consider starring "
                 "the original creators' GitHub repositories!")
-        self._s.progress.emit(100, "All done!" if complete else "Finished with incomplete games.")
+        self._s.progress.emit(100, "All done!" if complete else
+                              "Installation stopped." if getattr(self, "_cancelled", False)
+                              else "Finished with incomplete games.")
         self._s.done.emit(complete)
 
     def _on_done(self, ok):
@@ -1894,7 +1905,15 @@ class _BaseInstallScreen(QWidget):
             failed = sum(r["status"] == "failed" for r in self._results)
             skipped = sum(r["status"] == "skipped" for r in self._results)
             pending = sum(r["status"] == "pending" for r in self._results)
-            if incomplete:
+            if getattr(self, "_cancelled", False):
+                remaining = len(incomplete)
+                if remaining:
+                    message = (tr("Installation stopped. Completed work was kept; "
+                                  "{p0} item(s) still need attention. Retry or review the log.",
+                                  p0=remaining))
+                else:
+                    message = tr("Installation stopped. Completed work was kept.")
+            elif incomplete:
                 message = (f"Setup incomplete: {failed} failed, {skipped} skipped, "
                            f"{pending} not attempted. Review results and log.")
             elif self._results:
@@ -1943,6 +1962,7 @@ class _BaseInstallScreen(QWidget):
         if getattr(self, "_running", False):
             return
         self._running = True
+        self._cancelled = False
         self._net_token = NetworkOperation(stall_seconds=90)
         self.stop_btn.setVisible(True)
         self.stop_btn.setEnabled(True)
@@ -2011,12 +2031,13 @@ class _BaseInstallScreen(QWidget):
             self._s.done.emit(False)
 
     def _cancel_install(self):
+        self._cancelled = True
         token = getattr(self, "_net_token", None)
         if token is not None:
             token.cancel()
         self.stop_btn.setEnabled(False)
-        self.cur.setText(tr("Cancelling after the current download..."))
-        self._append_log("Install cancellation requested; stopping at the next safe point.")
+        self.cur.setText(tr("Stopping installation..."))
+        self._append_log("Install stop requested; active downloads and installers are being stopped safely.")
 
     def _run(self):
         from wrapper import launch_option_batch

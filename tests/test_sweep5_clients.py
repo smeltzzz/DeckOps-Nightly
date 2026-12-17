@@ -142,7 +142,7 @@ class TarTimeoutTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
 
             with patch.object(ge_proton, "_compat_dir", return_value=compat), \
-                 patch("subprocess.run", side_effect=hung_tar):
+                 patch("proc.run", side_effect=hung_tar):
                 ge_proton._extract_atomically(archive, "GE-Proton10-9")
             self.assertEqual(calls[0]["timeout"], ge_proton.TAR_TIMEOUT)
             self.assertTrue(ge_proton._is_complete(os.path.join(compat, "GE-Proton10-9")))
