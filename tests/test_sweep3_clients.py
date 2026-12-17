@@ -123,7 +123,8 @@ class IwSpStagingTests(_TmpCase):
         def fake_download(url, dest, *a, **k):
             Path(dest).write_bytes(b"new")
 
-        with patch.object(t6sp_mod, "github_asset", return_value=("https://h/x", None)), \
+        with patch.object(t6sp_mod, "github_asset",
+                          return_value=("https://h/x", "sha256:" + "a" * 64)), \
                 patch.object(t6sp_mod, "_download", side_effect=fake_download):
             t6sp_mod.install_t6sp_mod({"install_dir": str(game)}, "", "", "", source="own")
         self.assertFalse(stale.exists())

@@ -4226,10 +4226,14 @@ info "Removing DeckOps Decky plugin..."
 
 DECKY_PLUGIN_DIR="$HOME/homebrew/plugins/DeckOps"
 
-if [ -d "$DECKY_PLUGIN_DIR" ]; then
-    # The plugins folder is usually root-owned, so a plain rm fails; it used to
-    # report "removed" anyway. sudo -n: never stop for a password prompt
-    # (a Deck has no password by default).
+if [ -d "$DECKY_PLUGIN_DIR" ] || [ -L "$DECKY_PLUGIN_DIR" ]; then
+    # sudo -n: never stop for a password prompt (a Deck has no password by
+    # default). Validate every ancestor before a root rm can follow a link.
+    if ! plain_path "$HOME/homebrew" || ! plain_path "$HOME/homebrew/plugins" \
+            || ! plain_path "$DECKY_PLUGIN_DIR"; then
+        warn "Refusing to remove the Decky plugin through a redirected path: $DECKY_PLUGIN_DIR"
+        FAILED=1
+    else
     sudo -n systemctl stop plugin_loader 2>/dev/null
     rm -rf "$DECKY_PLUGIN_DIR" 2>/dev/null || sudo -n rm -rf "$DECKY_PLUGIN_DIR" 2>/dev/null
     if [ -d "$DECKY_PLUGIN_DIR" ]; then
@@ -4240,6 +4244,7 @@ if [ -d "$DECKY_PLUGIN_DIR" ]; then
         success "Decky plugin removed."
     fi
     sudo -n systemctl start plugin_loader 2>/dev/null
+    fi
 else
     skip "Decky plugin not installed."
 fi

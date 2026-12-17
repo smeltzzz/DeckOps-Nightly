@@ -26,6 +26,7 @@ standalone Windows exe and writes its own .lan_launch.log instead.
 import logging
 import os
 import re
+import time
 from logging.handlers import RotatingFileHandler
 
 from identity import LOG_DIR as _LOG_DIR
@@ -64,7 +65,13 @@ def redact_also(word: str):
         _secrets.add(re.escape(word))
 
 
+# Terminal/console QR renders use block-drawing characters. Never let a live
+# Steam sign-in challenge survive in a log copied for support.
+_QR_LINE = re.compile(r"(?m)^.*(?=[\u2580-\u259f])[\u2580-\u259f \t]{8,}.*$")
+
+
 def redact(text: str) -> str:
+    text = _QR_LINE.sub("[QR code redacted]", text)
     for pat, rep in _REDACT:
         text = pat.sub(rep, text)
     # A snapshot: redact_also() can add to the set from a worker thread, and
@@ -83,7 +90,7 @@ class _RedactingFormatter(logging.Formatter):
 
 def _scrub_old_logs():
     # One-time pass over logs written before masking existed.
-    marker = os.path.join(_LOG_DIR, ".masked")
+    marker = os.path.join(_LOG_DIR, ".masked2")
     if os.path.exists(marker):
         return
     for p in [_LOG_PATH] + [f"{_LOG_PATH}.{i}" for i in range(1, _BACKUP_COUNT + 1)]:
@@ -104,7 +111,39 @@ def _scrub_old_logs():
         pass
 
 
-def setup_logging(level: int = logging.DEBUG):
+def _process_log_path() -> str:
+    """Main app rotates install.log; helper processes get private files.
+
+    Qt's main window, prelaunch.py, cache_cleanup.py and fovwatch.py all log.
+    They must not rotate the same file: process-local rotation can rename or
+    delete another process's open inode. Each helper role uses its own file.
+    """
+    import sys
+    stem = os.path.splitext(os.path.basename(sys.argv[0] or ""))[0].lower()
+    app_names = ("main", "ui_qt", "deckops", "deckops-nightly", "python", "pythonw")
+    if stem in app_names or stem.startswith("deckops"):
+        return _LOG_PATH
+    safe = re.sub(r"[^a-z0-9_.-]+", "-", stem)[:40] or "helper"
+    return os.path.join(_LOG_DIR, f"helper-{safe}.log")
+
+
+def _sweep_old_helper_logs(days: int = 7):
+    try:
+        cutoff = time.time() - days * 86400
+        for name in os.listdir(_LOG_DIR):
+            if name.startswith("helper-") and name.endswith(".log"):
+                path = os.path.join(_LOG_DIR, name)
+                if os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+    except OSError:
+        pass
+
+
+def setup_logging(level: int | None = None):
+    if level is None:
+        level = logging.DEBUG if os.environ.get("DECKOPS_LOG_DEBUG") == "1" else logging.INFO
+    process_log = _process_log_path()
+    is_main_log = process_log == _LOG_PATH
     """Initialise the root 'deckops' logger with a rotating file handler
     and a stderr stream handler.  Safe to call more than once (no-op on
     subsequent calls).
@@ -124,7 +163,9 @@ def setup_logging(level: int = logging.DEBUG):
     # from starting: the file handler below already falls back to stderr only.
     try:
         os.makedirs(_LOG_DIR, exist_ok=True)
-        _scrub_old_logs()
+        if is_main_log:
+            _scrub_old_logs()
+            _sweep_old_helper_logs()
     except OSError:
         pass
 
@@ -134,12 +175,12 @@ def setup_logging(level: int = logging.DEBUG):
     # File handler — rotating
     try:
         fh = RotatingFileHandler(
-            _LOG_PATH,
+            process_log,
             maxBytes=_MAX_BYTES,
             backupCount=_BACKUP_COUNT,
             encoding="utf-8",
         )
-        fh.setLevel(logging.DEBUG)
+        fh.setLevel(level)
         fh.setFormatter(_RedactingFormatter(_FORMAT, datefmt=_DATE_FMT))
         root.addHandler(fh)
     except OSError:

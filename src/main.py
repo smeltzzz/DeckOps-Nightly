@@ -85,6 +85,13 @@ if _rolled_back:
 from log import setup_logging, get_logger
 setup_logging()
 
+# Best-effort cleanup of download temp directories orphaned by a crash.
+try:
+    from net import sweep_stale_temp_dirs
+    sweep_stale_temp_dirs()
+except Exception:
+    pass
+
 # Uncaught exceptions (any thread) and hard crashes go to the log from here on
 import crash
 crash.install()
@@ -174,6 +181,21 @@ def _ensure_qt6():
 
 
 _ensure_qt6()
+
+# Whole-interface scaling must be set before QApplication exists. Respect an
+# explicit environment override from the user/launcher.
+try:
+    import config as _cfg
+    _scale = _cfg.get_ui_scale()
+    if _scale != 1.0:
+        os.environ.setdefault("QT_SCALE_FACTOR", f"{_scale:g}")
+    if _cfg.get_high_contrast():
+        os.environ["DECKOPS_HIGH_CONTRAST"] = "1"
+    else:
+        os.environ.pop("DECKOPS_HIGH_CONTRAST", None)
+    os.environ.setdefault("DECKOPS_LOCALE", _cfg.get_language())
+except Exception:
+    get_logger(__name__).warning("could not apply UI scale", exc_info=True)
 
 from ui_qt import run
 

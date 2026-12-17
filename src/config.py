@@ -53,6 +53,11 @@ DEFAULTS = {
     "extra_scan_paths": [],      # Choose Folder picks: also scanned for own copies (find_all_games)
     "music_enabled": True,       # background music on/off
     "music_volume":  0.4,        # 0.0 to 1.0
+    "auto_deadzone": True,       # apply DeckOps deadzone defaults when Library opens
+    "ui_scale": 1.0,             # whole-interface scale: 1.0, 1.15 or 1.25
+    "high_contrast": False,      # higher-contrast display palette (applies on restart)
+    "reduce_motion": False,      # stop animated busy dots/pulsing (applies immediately)
+    "language": "en",            # locale catalog under assets/locales/<code>.json
     "player_name": None,         # in-game player name for configs and LCD Plutonium
     "iw_pad": {},                # sp_mod.py: { game key: { "tag", "digest" } } of the installed IW-Pad release
     "offline_mode": None,        # Offline Mode (opt-in): offline launcher, Steam menu Offline entries,
@@ -511,6 +516,62 @@ def add_extra_scan_path(path: str):
     config = load()
     config["extra_scan_paths"] = current + [path]
     save(config)
+
+
+_UI_SCALES = (1.0, 1.15, 1.25)
+
+
+def get_ui_scale() -> float:
+    try:
+        value = float(load().get("ui_scale", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+    return min(_UI_SCALES, key=lambda s: abs(s - value))
+
+
+def set_ui_scale(value: float):
+    _set("ui_scale", min(_UI_SCALES, key=lambda s: abs(s - float(value))))
+
+
+def next_ui_scale(value: float) -> float:
+    current = min(_UI_SCALES, key=lambda s: abs(s - float(value)))
+    return _UI_SCALES[(_UI_SCALES.index(current) + 1) % len(_UI_SCALES)]
+
+
+def get_language() -> str:
+    value = load().get("language", "en")
+    if not isinstance(value, str) or not value.strip():
+        return "en"
+    # locale codes only; the catalog loader restricts this to a filename in assets/locales
+    return value.strip().replace("_", "-")[:16]
+
+
+def set_language(code: str):
+    _set("language", str(code or "en").strip().replace("_", "-")[:16] or "en")
+
+
+def get_high_contrast() -> bool:
+    return bool(load().get("high_contrast", False))
+
+
+def set_high_contrast(enabled: bool):
+    _set("high_contrast", bool(enabled))
+
+
+def get_reduce_motion() -> bool:
+    return bool(load().get("reduce_motion", False))
+
+
+def set_reduce_motion(enabled: bool):
+    _set("reduce_motion", bool(enabled))
+
+
+def get_auto_deadzone() -> bool:
+    return bool(load().get("auto_deadzone", True))
+
+
+def set_auto_deadzone(enabled: bool):
+    _set("auto_deadzone", bool(enabled))
 
 
 def get_music_enabled() -> bool:

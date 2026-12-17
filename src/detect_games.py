@@ -186,6 +186,8 @@ def _all_library_dirs(steam_root):
         content = _read_text(vdf_path)
         if content:
             for path in re.findall(r'"path"\s+"([^"]+)"', content):
+                if not _safe_library_root(path):
+                    continue
                 add(os.path.join(path, "steamapps"))
                 # Some SD card libraries use a SteamLibrary subfolder
                 add(os.path.join(path, "SteamLibrary", "steamapps"))
@@ -198,6 +200,24 @@ def _all_library_dirs(steam_root):
                 add(os.path.join(match, "SteamLibrary", "steamapps"))
 
     return dirs
+
+
+def _safe_library_root(path: str) -> bool:
+    """Steam metadata must not steer detection through traversal or symlinks."""
+    if not isinstance(path, str) or not path or not os.path.isabs(path):
+        return False
+    if any(c in path for c in ("\x00", "\n", "\r")) or ".." in path.split(os.sep):
+        return False
+    try:
+        return os.path.realpath(path) == os.path.normpath(path)
+    except OSError:
+        return False
+
+
+def _safe_install_name(name: str) -> bool:
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return False
+    return not any(c in name for c in ("/", "\\", ":", "\x00", "\n", "\r"))
 
 
 def parse_library_folders(steam_root):
@@ -215,7 +235,7 @@ def parse_library_folders(steam_root):
     content = _read_text(vdf_path)
     if content:
         for path in re.findall(r'"path"\s+"([^"]+)"', content):
-            if path not in dirs:
+            if _safe_library_root(path) and path not in dirs:
                 dirs.append(path)
     return dirs
 
@@ -277,7 +297,7 @@ def find_installed_games(library_folders, steam_root=None):
                 # of failing detection of every game
                 continue
 
-            if not install_name:
+            if not _safe_install_name(install_name):
                 continue
 
             # StateFlags is a bitfield. Bit 4 = fully installed; other bits ride
@@ -289,7 +309,14 @@ def find_installed_games(library_folders, steam_root=None):
             if not _is_installed_state(state_flags):
                 continue
 
+            common_dir = os.path.realpath(os.path.join(steamapps_dir, "common"))
             install_dir = os.path.join(steamapps_dir, "common", install_name)
+            try:
+                resolved = os.path.realpath(install_dir)
+                if resolved == common_dir or not resolved.startswith(common_dir + os.sep):
+                    continue
+            except OSError:
+                continue
             exe_path    = os.path.join(install_dir, exe)
 
             if not os.path.exists(exe_path) and meta.get("exe_alt"):

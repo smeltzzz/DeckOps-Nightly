@@ -234,7 +234,9 @@ def install_ge_proton(on_progress=None, steam_root: str | None = None):
         prog(5, f"New version available: {dir_name}")
     os.makedirs(compat_dir, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="deckops_ge_") as tmp:
+    # Keep the multi-hundred-MB archive on the Steam filesystem instead of
+    # /tmp, which may be RAM-backed or much smaller on a Deck.
+    with tempfile.TemporaryDirectory(prefix=".deckops_ge_", dir=compat_dir) as tmp:
         tarball_path = os.path.join(tmp, f"{dir_name}.tar.gz")
 
         # Format: "<hash>  <filename>". net.download verifies it and
@@ -278,6 +280,41 @@ def _fetch_checksum(url: str, tries: int = 3):
             if attempt + 1 < tries:
                 time.sleep(2 ** attempt)
     return None
+
+
+def _validate_tar_members(tar: tarfile.TarFile, dest: str):
+    """Reject escaping paths, links and special files before any extraction."""
+    root = os.path.realpath(dest)
+
+    def inside(path):
+        p = os.path.realpath(path)
+        return p == root or p.startswith(root + os.sep)
+
+    links = set()
+
+    def through_link(path):
+        parts = os.path.normpath(os.path.relpath(path, dest)).split(os.sep)
+        return any(os.sep.join(parts[:i]) in links for i in range(1, len(parts)))
+
+    for m in tar.getmembers():
+        target = os.path.join(dest, m.name)
+        if os.path.isabs(m.name) or not inside(os.path.normpath(target)) or through_link(target):
+            raise RuntimeError(f"unsafe path in GE-Proton archive: {m.name!r}")
+        if m.issym():
+            link_target = os.path.join(os.path.dirname(target), m.linkname)
+        elif m.islnk():
+            link_target = os.path.join(dest, m.linkname)
+        else:
+            link_target = None
+        if link_target is not None:
+            if (os.path.isabs(m.linkname) or not inside(os.path.normpath(link_target))
+                    or through_link(link_target + os.sep + "x")
+                    or (m.islnk() and os.pardir in m.linkname.replace("\\", "/").split("/"))):
+                raise RuntimeError(f"unsafe link in GE-Proton archive: {m.name!r} -> {m.linkname!r}")
+        if m.issym():
+            links.add(os.path.normpath(os.path.relpath(target, dest)))
+        if m.isdev() or m.isfifo() or m.ischr() or m.isblk():
+            raise RuntimeError(f"device file in GE-Proton archive: {m.name!r}")
 
 
 def _safe_extractall(tar: tarfile.TarFile, dest: str):
@@ -373,6 +410,10 @@ def _extract_atomically(tarball_path: str, dir_name: str,
         # System tar first: much faster and lighter than tarfile on a
         # multi-GB archive. Any failure falls back to the safe tarfile path.
         ok = False
+        # Parse and validate every member before handing the archive to system
+        # tar; its post-extraction audit is too late for escaping links.
+        with tarfile.open(tarball_path, "r:gz") as archive:
+            _validate_tar_members(archive, staging)
         try:
             r = subprocess.run(["tar", "--no-same-owner", "--no-same-permissions", "-xzf", tarball_path, "-C", staging],
                                capture_output=True, text=True, timeout=TAR_TIMEOUT)
@@ -507,7 +548,6 @@ def _run_proton_finalize(proton_path: str, prefix_path: str, compat_install: str
     """`proton run cmd /c exit` on a new prefix. A marker covers the run, and it is
     only cleared when the prefix really finished, so an interrupted run is retried.
     Raises what subprocess.run raises (after stopping wine); returns the result."""
-    import subprocess
     pfx_dir = os.path.join(prefix_path, "pfx")
     marker = os.path.join(prefix_path, _FINALIZING_MARKER)
     try:
@@ -518,8 +558,9 @@ def _run_proton_finalize(proton_path: str, prefix_path: str, compat_install: str
     env["STEAM_COMPAT_DATA_PATH"] = prefix_path
     env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = compat_install
     try:
-        r = subprocess.run([proton_path, "run", "cmd", "/c", "exit"],
-                           env=env, capture_output=True, timeout=timeout)
+        from proc import run as _run_group
+        r = _run_group([proton_path, "run", "cmd", "/c", "exit"],
+                       env=env, capture_output=True, timeout=timeout)
     except BaseException:
         _stop_wine(proton_path, pfx_dir)
         raise
@@ -1050,6 +1091,53 @@ def _clone_with_symlinks(source_pfx_dir: str, dest_prefix_path: str,
 
 
 SD_PREFIX_ASIDE_SUFFIX = ".deckops_old"
+
+
+def list_stale_prefix_copies(steam_root: str):
+    """[(path, bytes)] for old *<appid>.deckops_old* compatdata folders."""
+    from detect_games import parse_library_folders
+    roots = []
+    for library in parse_library_folders(steam_root):
+        compat = os.path.join(library, "steamapps", "compatdata")
+        if os.path.isdir(compat) and compat not in roots:
+            roots.append(compat)
+    found = []
+    for compat in roots:
+        try:
+            names = os.listdir(compat)
+        except OSError:
+            continue
+        for name in names:
+            if SD_PREFIX_ASIDE_SUFFIX not in name:
+                continue
+            path = os.path.join(compat, name)
+            if os.path.islink(path) or not os.path.isdir(path):
+                continue
+            size = 0
+            for dirpath, _, files in os.walk(path):
+                for f in files:
+                    try:
+                        size += os.lstat(os.path.join(dirpath, f)).st_size
+                    except OSError:
+                        pass
+            found.append((path, size))
+    return found
+
+
+def remove_stale_prefix_copies(paths) -> tuple:
+    """Remove only validated .deckops_old prefix folders. Returns (removed, skipped)."""
+    removed = skipped = 0
+    for path in paths:
+        name = os.path.basename(os.path.normpath(path))
+        if SD_PREFIX_ASIDE_SUFFIX not in name or os.path.islink(path) or not os.path.isdir(path):
+            skipped += 1
+            continue
+        try:
+            shutil.rmtree(path)
+            removed += 1
+        except OSError:
+            skipped += 1
+    return removed, skipped
 
 
 def _external_compat_dirs(steam_root: str | None = None) -> list[str]:

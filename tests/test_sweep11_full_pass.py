@@ -139,7 +139,7 @@ class UiSweepTests(unittest.TestCase):
 
     def test_install_source_names_qr_for_screen_readers(self):
         src = Path(ui_install.__file__).read_text(encoding="utf-8")
-        self.assertIn('setAccessibleName("Steam sign-in QR code")', src)
+        self.assertIn('setAccessibleName(tr("Steam sign-in QR code"))', src)
 
 
 if __name__ == "__main__":

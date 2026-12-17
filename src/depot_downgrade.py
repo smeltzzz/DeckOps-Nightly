@@ -620,7 +620,8 @@ def ensure_depotdownloader(on_progress=None) -> str:
     except Exception as ex:
         raise RuntimeError(f"Failed to get DepotDownloader release: {ex}") from ex
     if not digest:
-        _log.warning("DepotDownloader asset has no GitHub digest; downloading unverified")
+        raise RuntimeError("Could not verify the DepotDownloader release (GitHub published "
+                           "no digest). Nothing was changed; try again shortly.")
 
     prog("Downloading DepotDownloader...")
     download(dl_url, zip_path, label="DepotDownloader", digest=digest)
@@ -655,6 +656,11 @@ def _depot_env() -> dict:
     config = os.path.join(home, ".config")
     os.makedirs(data, exist_ok=True)
     os.makedirs(config, exist_ok=True)
+    for path in (home, data, config):
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
     return {**os.environ, "HOME": home, "XDG_DATA_HOME": data,
             "XDG_CONFIG_HOME": config}
 
@@ -740,10 +746,8 @@ def _watch_stall(proc, staging_dir: str, last_output: list, stalled: list,
         if time.monotonic() - max(last_activity, last_output[0]) > timeout:
             stalled[0] = True
             _log.warning("DepotDownloader stalled for %ds, stopping it", int(timeout))
-            try:
-                proc.kill()
-            except OSError:
-                pass
+            from proc import terminate_tree
+            terminate_tree(proc)
             return
 
 
@@ -820,11 +824,19 @@ def _watch_cancel(proc, cancel, stop_watch: threading.Event, interval: float = 0
             _log.debug("cancel check failed", exc_info=True)
             continue
         if cancelled:
-            try:
-                proc.kill()
-            except OSError:
-                pass
+            from proc import terminate_tree
+            terminate_tree(proc)
             return
+
+
+def _reset_depot_home():
+    """Drop any saved Steam login left by a previous crash before a new QR run."""
+    home = os.path.join(DEPOTDOWNLOADER_DIR, ".home")
+    if os.path.isdir(home):
+        try:
+            shutil.rmtree(home)
+        except OSError as ex:
+            _log.warning("Could not clear previous DepotDownloader login store: %s", ex)
 
 
 def run_depot_download_qr(
@@ -866,6 +878,7 @@ def run_depot_download_qr(
         except Exception:
             return False
 
+    _reset_depot_home()
     os.makedirs(staging_dir, exist_ok=True)
 
     effective_app = depot_info.get("app") or app_id
@@ -911,7 +924,8 @@ def run_depot_download_qr(
 
         proc = None
         try:
-            proc = subprocess.Popen(
+            from proc import popen as _managed_popen
+            proc = _managed_popen(
                 cmd,
                 # Never DeckOps' own stdin: a password or Steam Guard prompt would wait
                 # on whatever terminal started it. With nothing to read it fails fast.
@@ -937,17 +951,19 @@ def run_depot_download_qr(
             for line in proc.stdout:
                 last_output[0] = time.monotonic()
                 line = line.rstrip("\n\r")
-                _log.debug("DD: %s", line)
 
                 if "QR code has changed" in line or (
                     "Use the Steam Mobile App" in line
                 ):
+                    _log.debug("DD: Steam sign-in challenge received")
                     reading_qr = True
                     qr_lines = []
                     continue
 
                 if reading_qr:
                     if _is_qr_line(line):
+                        # The QR is a live Steam sign-in credential. It is shown to
+                        # the player and must never reach the persistent support log.
                         qr_lines.append(line)
                         continue
                     elif qr_lines:
@@ -960,11 +976,13 @@ def run_depot_download_qr(
                 if m:
                     captured_username = m.group(1)
                     redact_also(captured_username)
+                    _log.debug("DD: Steam sign-in succeeded as %s", captured_username)
                     auth_succeeded = True
                     on_auth_success(captured_username)
                     on_log("QR authentication successful.")
                     continue
 
+                _log.debug("DD: %s", line)
                 if "Got depot key" in line:
                     downloaded = True
                     on_progress(f"Downloading depot {depot_info['depot']}...")

@@ -136,7 +136,8 @@ class StagedInstallTests(unittest.TestCase):
             if failure == "download" and dest.endswith(".dll"):
                 raise IOError("dll failed")
             Path(dest).write_bytes(b"new exe" if dest.endswith(".exe") else b"new dll")
-        with patch.object(t6sp_mod, "github_asset", return_value=("https://example.invalid/asset", None)), \
+        with patch.object(t6sp_mod, "github_asset",
+                          return_value=("https://example.invalid/asset", "sha256:" + "a" * 64)), \
              patch.object(t6sp_mod, "_download", side_effect=download):
             t6sp_mod.install_t6sp_mod({"install_dir": str(root)}, "", "", "", source="own")
 
@@ -238,7 +239,8 @@ class StagedInstallTests(unittest.TestCase):
                 raise IOError("zip failed")
             Path(dest).write_bytes(release if dest.endswith("release.zip") else
                                    launcher if dest.endswith("launcher.zip") else b"new dll")
-        with patch.object(iw4x, "github_asset", return_value=("https://example.invalid/asset", None)), \
+        with patch.object(iw4x, "github_asset",
+                          return_value=("https://example.invalid/asset", "sha256:" + "a" * 64)), \
              patch.object(iw4x, "_download", side_effect=download):
             iw4x.install_iw4x({"install_dir": str(root)}, "", "", "", source="own")
 

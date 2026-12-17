@@ -25,6 +25,7 @@ import json
 import os
 import tempfile
 import time
+import urllib.parse
 
 from log import get_logger
 from net import download, safe_manifest_path
@@ -62,17 +63,34 @@ def _update_lock(plut_dir: str):
         stream.close()
 
 
+def _require_plutonium_url(url: str, what: str):
+    """Plutonium manifests may only point back at Plutonium over HTTPS."""
+    if not isinstance(url, str):
+        raise RuntimeError(f"Unsafe {what} URL in Plutonium manifest")
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not (host == "plutonium.pw" or host.endswith(".plutonium.pw")):
+        raise RuntimeError(f"Unsafe {what} URL in Plutonium manifest: {url!r}")
+    return url
+
+
 def fetch(timeout: int = 30, tries: int = 3):
     """(prod, info) manifests from Plutonium's CDN."""
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, "prod.json")
-        download(PROD_URL, p, label="Plutonium prod.json", timeout=timeout, tries=tries)
+        download(_require_plutonium_url(PROD_URL, "prod manifest"), p,
+                 label="Plutonium prod.json", timeout=timeout, tries=tries)
         with open(p) as f:
             prod = json.load(f)
+        manifests = prod.get("manifests") if isinstance(prod, dict) else None
+        if not isinstance(manifests, list) or not manifests or not isinstance(manifests[0], str):
+            raise RuntimeError("Plutonium prod.json has no update manifest")
+        info_url = _require_plutonium_url(manifests[0], "info manifest")
         i = os.path.join(tmp, "info.json")
-        download(prod["manifests"][0], i, label="Plutonium info.json", timeout=timeout, tries=tries)
+        download(info_url, i, label="Plutonium info.json", timeout=timeout, tries=tries)
         with open(i) as f:
             info = json.load(f)
+    _require_plutonium_url(info.get("baseUrl", ""), "download")
     for e in info["files"]:
         n = e["name"]
         if (not isinstance(n, str) or not n or os.path.isabs(n) or "\\" in n or ":" in n

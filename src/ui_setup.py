@@ -11,6 +11,7 @@ screen lets the user accept with one click or fall through to the manual
 flow. All OS paths now go through the model screen so a Deck on Bazzite
 or CachyOS can still pick LCD/OLED.
 """
+from i18n import tr
 
 from qt import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QScrollArea, QLabel, QProgressBar
 from qt import Qt
@@ -103,7 +104,7 @@ class SetupFlowScreen(QWidget):
         self._progress.setRange(0, 100)
         self._progress.setTextVisible(False)
         self._progress.setFixedHeight(6)
-        self._progress.setAccessibleName("Setup progress")
+        self._progress.setAccessibleName(tr("Setup progress"))
         header_lay.addWidget(self._progress)
         main_lay.addWidget(header)
 
@@ -128,16 +129,16 @@ class SetupFlowScreen(QWidget):
         os_label = {"steamos": "SteamOS", "bazzite": "Bazzite", "cachyos": "CachyOS", "armada": "Armada"}.get(
             self._detected_os, self._detected_os or "Unknown")
         dev_label = DEVICES.get(self._detected_device, {}).get("label", self._detected_device or "Unknown")
-        self._confirm_lbl = _lbl(f"Detected {os_label} on {dev_label}. Is this correct?", 15, C_TEXT)
+        self._confirm_lbl = _lbl(tr("Detected {p0} on {p1}. Is this correct?", p0=os_label, p1=dev_label), 15, C_TEXT)
         cl.addWidget(self._confirm_lbl)
-        cl.addWidget(_lbl("Online Plutonium play needs an account; setup needs a stable connection.",
+        cl.addWidget(_lbl(tr("Online Plutonium play needs an account; setup needs a stable connection."),
                           12, C_TREY))
         cl.addSpacing(12)
         crow = QHBoxLayout(); crow.setSpacing(12)
-        yes_btn = _btn("Use detected", C_IW, size=12, h=48)
-        yes_btn.setAccessibleName("Use detected operating system and device")
-        change_btn = _btn("Choose manually", C_DARK_BTN, size=12, h=48)
-        change_btn.setAccessibleName("Choose operating system and device manually")
+        yes_btn = _btn(tr("Use detected"), C_IW, size=12, h=48)
+        yes_btn.setAccessibleName(tr("Use detected operating system and device"))
+        change_btn = _btn(tr("Choose manually"), C_DARK_BTN, size=12, h=48)
+        change_btn.setAccessibleName(tr("Choose operating system and device manually"))
         yes_btn.clicked.connect(self._accept_autodetect)
         change_btn.clicked.connect(self._reject_autodetect)
         crow.addWidget(yes_btn); crow.addWidget(change_btn)
@@ -154,8 +155,8 @@ class SetupFlowScreen(QWidget):
         lay = QVBoxLayout(self._os_section)
         lay.setContentsMargins(28, 18, 28, 18); lay.setSpacing(10)
         _title_block(lay, main_size=32)
-        lay.addWidget(_lbl("What operating system are you running?", 15, C_TEXT))
-        lay.addWidget(_lbl("Online Plutonium play needs an account; setup needs a stable connection.",
+        lay.addWidget(_lbl(tr("What operating system are you running?"), 15, C_TEXT))
+        lay.addWidget(_lbl(tr("Online Plutonium play needs an account; setup needs a stable connection."),
                            12, C_TREY))
         lay.addSpacing(12)
 
@@ -186,7 +187,7 @@ class SetupFlowScreen(QWidget):
         ml = QVBoxLayout(self._model_section)
         ml.setContentsMargins(28, 18, 28, 18); ml.setSpacing(16)
         self._back_os_btn = _back_row(ml, self._back_to_os)
-        ml.addWidget(_lbl("Which device do you have?", 15, C_TEXT))
+        ml.addWidget(_lbl(tr("Which device do you have?"), 15, C_TEXT))
         ml.addSpacing(12)
         mrow = QHBoxLayout(); mrow.setSpacing(20)
         lcd_btn  = self._choice_button("_model_section", "sd_lcd", "Steam Deck LCD", C_IW, h=56)
@@ -211,11 +212,11 @@ class SetupFlowScreen(QWidget):
         dvl = QVBoxLayout(self._device_section)
         dvl.setContentsMargins(28, 18, 28, 18); dvl.setSpacing(16)
         self._back_model_btn = _back_row(dvl, self._back_to_model)
-        dvl.addWidget(_lbl("Select your device", 15, C_TEXT))
+        dvl.addWidget(_lbl(tr("Select your device"), 15, C_TEXT))
         dvl.addSpacing(4)
         dvl.addWidget(_lbl(
-            "Choose your exact model when listed. Otherwise select Other handheld "
-            "or Desktop / laptop PC; don't choose another model as a substitute.",
+            tr("Choose your exact model when listed. Otherwise select Other handheld "
+            "or Desktop / laptop PC; don't choose another model as a substitute."),
             13, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
         dvl.addSpacing(12)
 
@@ -223,7 +224,7 @@ class SetupFlowScreen(QWidget):
 
         # Left column: Lenovo
         col_lenovo = QVBoxLayout(); col_lenovo.setSpacing(10)
-        col_lenovo.addWidget(_lbl("Lenovo", 12, C_TREY, bold=True))
+        col_lenovo.addWidget(_lbl(tr("Lenovo"), 12, C_TREY, bold=True))
         for dev_key in ("legion_go", "legion_go_s", "legion_go_2"):
             b = self._choice_button("_device_section", dev_key, DEVICES[dev_key]["label"], C_DARK_BTN, h=48)
             b.clicked.connect(lambda checked, k=dev_key: self._pick_device(k))
@@ -233,7 +234,7 @@ class SetupFlowScreen(QWidget):
 
         # Middle column: ASUS
         col_asus = QVBoxLayout(); col_asus.setSpacing(10)
-        col_asus.addWidget(_lbl("ASUS", 12, C_TREY, bold=True))
+        col_asus.addWidget(_lbl(tr("ASUS"), 12, C_TREY, bold=True))
         for dev_key in ("rog_ally", "rog_ally_x", "xbox_ally_x"):
             b = self._choice_button("_device_section", dev_key, DEVICES[dev_key]["label"], C_DARK_BTN, h=48)
             b.clicked.connect(lambda checked, k=dev_key: self._pick_device(k))
@@ -242,17 +243,17 @@ class SetupFlowScreen(QWidget):
 
         # Right column: MSI + PC
         col_right = QVBoxLayout(); col_right.setSpacing(10)
-        col_right.addWidget(_lbl("MSI", 12, C_TREY, bold=True))
+        col_right.addWidget(_lbl(tr("MSI"), 12, C_TREY, bold=True))
         msi_btn = self._choice_button("_device_section", "msi_claw_8", DEVICES["msi_claw_8"]["label"], C_DARK_BTN, h=48)
         msi_btn.clicked.connect(lambda: self._pick_device("msi_claw_8"))
         col_right.addWidget(msi_btn)
         col_right.addSpacing(10)
-        col_right.addWidget(_lbl("Retroid", 12, C_TREY, bold=True))
+        col_right.addWidget(_lbl(tr("Retroid"), 12, C_TREY, bold=True))
         rp6_btn = self._choice_button("_device_section", "rp6", DEVICES["rp6"]["label"], C_DARK_BTN, h=48)
         rp6_btn.clicked.connect(lambda: self._pick_device("rp6"))
         col_right.addWidget(rp6_btn)
         col_right.addSpacing(10)
-        col_right.addWidget(_lbl("Other", 12, C_TREY, bold=True))
+        col_right.addWidget(_lbl(tr("Other"), 12, C_TREY, bold=True))
         handheld_btn = self._choice_button("_device_section", "other_handheld", "Other handheld", C_DARK_BTN, h=48)
         handheld_btn.clicked.connect(lambda: self._pick_device("other_handheld"))
         col_right.addWidget(handheld_btn)
@@ -271,17 +272,17 @@ class SetupFlowScreen(QWidget):
         nl = QVBoxLayout(self._name_section)
         nl.setContentsMargins(28, 18, 28, 18); nl.setSpacing(16)
         self._back_name_btn = _back_row(nl, self._back_to_device_from_name)
-        nl.addWidget(_lbl("What's your player name?", 15, C_TEXT))
+        nl.addWidget(_lbl(tr("What's your player name?"), 15, C_TEXT))
         nl.addSpacing(4)
         nl.addWidget(_lbl(
-            "Your name in IW4x and Plutonium offline. "
+            tr("Your name in IW4x and Plutonium offline. "
             "Your Steam name is filled in; change it to anything you like. "
-            "Press STEAM + X to open the on-screen keyboard.",
+            "Press STEAM + X to open the on-screen keyboard."),
             13, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
         nl.addSpacing(12)
         self._name_input = QLineEdit()
-        self._name_input.setPlaceholderText("Player")
-        self._name_input.setAccessibleName("Player name")
+        self._name_input.setPlaceholderText(tr("Player"))
+        self._name_input.setAccessibleName(tr("Player name"))
         self._name_input.setMaxLength(32)
         self._name_input.setFixedHeight(48)
         self._name_input.setFont(font(14))
@@ -296,6 +297,7 @@ class SetupFlowScreen(QWidget):
         self._primary["_name_section"] = name_cont
         name_cont.setFixedWidth(260)
         name_cont.clicked.connect(self._save_player_name)
+        self._name_input.returnPressed.connect(self._save_player_name)
         nc_row = QHBoxLayout(); nc_row.addStretch(); nc_row.addWidget(name_cont); nc_row.addStretch()
         nl.addLayout(nc_row)
         nl.addSpacing(12)
@@ -306,18 +308,18 @@ class SetupFlowScreen(QWidget):
         rl = QVBoxLayout(self._resolution_section)
         rl.setContentsMargins(28, 18, 28, 18); rl.setSpacing(16)
         self._back_res_btn = _back_row(rl, self._back_to_prev_from_res)
-        self._res_title_lbl = _lbl("What resolution is your display?", 15, C_TEXT)
+        self._res_title_lbl = _lbl(tr("What resolution is your display?"), 15, C_TEXT)
         rl.addWidget(self._res_title_lbl)
         rl.addSpacing(4)
         rl.addWidget(_lbl(
-            "Choose your screen resolution, or choose Set in game to configure it "
-            "yourself later.",
+            tr("Choose your screen resolution, or choose Set in game to configure it "
+            "yourself later."),
             13, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
         rl.addSpacing(12)
 
         res_cols = QHBoxLayout(); res_cols.setSpacing(20)
         col_1610 = QVBoxLayout(); col_1610.setSpacing(10)
-        col_1610.addWidget(_lbl("16:10", 13, C_IW, bold=True))
+        col_1610.addWidget(_lbl(tr("16:10"), 13, C_IW, bold=True))
         for res_key, label in [("1280x800", "1280 x 800"), ("1920x1200", "1920 x 1200")]:
             b = self._choice_button("_resolution_section", res_key, label, C_DARK_BTN, h=52)
             b.clicked.connect(lambda checked, k=res_key: self._pick_resolution(k))
@@ -326,7 +328,7 @@ class SetupFlowScreen(QWidget):
         res_cols.addLayout(col_1610)
 
         col_169 = QVBoxLayout(); col_169.setSpacing(10)
-        col_169.addWidget(_lbl("16:9", 13, C_IW, bold=True))
+        col_169.addWidget(_lbl(tr("16:9"), 13, C_IW, bold=True))
         for res_key, label in [("1280x720", "1280 x 720"), ("1920x1080", "1920 x 1080")]:
             b = self._choice_button("_resolution_section", res_key, label, C_DARK_BTN, h=52)
             b.clicked.connect(lambda checked, k=res_key: self._pick_resolution(k))
@@ -336,7 +338,7 @@ class SetupFlowScreen(QWidget):
         rl.addLayout(res_cols)
         rl.addSpacing(8)
         own_res = self._choice_button("_resolution_section", "own", "Set in game", C_DARK_BTN, h=44)
-        own_res.setAccessibleName("Set my own resolution in the game")
+        own_res.setAccessibleName(tr("Set my own resolution in the game"))
         own_res.setFixedWidth(200)
         own_res.clicked.connect(lambda: self._pick_resolution("own"))
         own_row = QHBoxLayout(); own_row.addStretch(); own_row.addWidget(own_res); own_row.addStretch()
@@ -349,11 +351,11 @@ class SetupFlowScreen(QWidget):
         pl = QVBoxLayout(self._play_section)
         pl.setContentsMargins(28, 18, 28, 18); pl.setSpacing(16)
         self._back_play_btn = _back_row(pl, self._back_to_prev_from_play)
-        pl.addWidget(_lbl("How do you play?", 15, C_TEXT))
+        pl.addWidget(_lbl(tr("How do you play?"), 15, C_TEXT))
         pl.addSpacing(4)
         pl.addWidget(_lbl(
-            "Handheld Only:  you only play on the device's own screen.\n"
-            "Also Docked:  you also play on a TV or monitor with an external controller.",
+            tr("Handheld Only:  you only play on the device's own screen.\n"
+            "Also Docked:  you also play on a TV or monitor with an external controller."),
             13, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
         pl.addSpacing(12)
         prow = QHBoxLayout(); prow.setSpacing(20)
@@ -381,7 +383,7 @@ class SetupFlowScreen(QWidget):
         footer_lay.setContentsMargins(24, 8, 24, 10)
         self._footer_back = _btn(LABELS["back"], C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self._footer_back.setMinimumWidth(120)
-        self._footer_back.setAccessibleName("Back to the previous step")
+        self._footer_back.setAccessibleName(tr("Back to the previous step"))
         self._footer_back.clicked.connect(self._go_back)
         footer_lay.addWidget(self._footer_back)
         footer_lay.addStretch()
@@ -441,9 +443,9 @@ class SetupFlowScreen(QWidget):
         label, progress = self._steps[section_name]
         if section_name == "_resolution_section" and self._choosing_native_resolution:
             label, progress = "HANDHELD RESOLUTION", 74
-        self._step_label.setText(f"INITIAL SETUP  /  {label}")
+        self._step_label.setText(tr("INITIAL SETUP  /  {p0}", p0=label))
         self._progress.setValue(progress)
-        self._progress.setAccessibleDescription(f"{label}, {progress}% through setup")
+        self._progress.setAccessibleDescription(tr("{p0}, {p1}% through setup", p0=label, p1=progress))
         self._footer_back.setVisible(section_name not in ("_confirm_section", "_os_section"))
         # A new step starts on its first choice, not on Back (deferred: no-op while hidden)
         _focus_first([self._primary.get(section_name)])
@@ -482,7 +484,7 @@ class SetupFlowScreen(QWidget):
         os_label = {"steamos": "SteamOS", "bazzite": "Bazzite", "cachyos": "CachyOS",
                     "armada": "Armada"}.get(self._detected_os, self._detected_os or "Unknown")
         dev_label = DEVICES.get(self._detected_device, {}).get("label", "Unknown")
-        self._confirm_lbl.setText(f"Detected {os_label} on {dev_label}. Is this correct?")
+        self._confirm_lbl.setText(tr("Detected {p0} on {p1}. Is this correct?", p0=os_label, p1=dev_label))
         self._show("_confirm_section" if self._detected_os and self._detected_device
                    else "_os_section")
 
@@ -573,7 +575,7 @@ class SetupFlowScreen(QWidget):
         cfg.set_player_name(name)
         cfg.set_game_source("both")
         if self._is_steam_machine:
-            self._res_title_lbl.setText("What resolution is your display?")
+            self._res_title_lbl.setText(tr("What resolution is your display?"))
             self._show("_resolution_section")
         elif self._is_general_pc or self._selected_device == "other_handheld":
             if self._is_general_pc:
@@ -589,7 +591,7 @@ class SetupFlowScreen(QWidget):
         """Return to the last step on the chosen device's path."""
         if self._selected_device == "other_handheld":
             self._choosing_native_resolution = True
-            self._res_title_lbl.setText("What resolution is your handheld screen?")
+            self._res_title_lbl.setText(tr("What resolution is your handheld screen?"))
             self._show("_resolution_section")
         else:
             self._show("_name_section")
@@ -598,7 +600,7 @@ class SetupFlowScreen(QWidget):
         cfg.set_play_mode(mode)
         if mode == "docked":
             self._choosing_native_resolution = False
-            self._res_title_lbl.setText("What resolution is your external display?")
+            self._res_title_lbl.setText(tr("What resolution is your external display?"))
             self._show("_resolution_section")
         else:
             self._finish()

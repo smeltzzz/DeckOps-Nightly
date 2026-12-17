@@ -561,7 +561,9 @@ class SpModStagingTests(unittest.TestCase):
             if fail_on and dest.endswith(fail_on):
                 raise IOError(f"{fail_on} failed")
             Path(dest).write_bytes(b"new " + os.path.basename(dest).encode())
-        with patch.object(sp_mod, "cdn_digests", return_value={}), \
+        digests = {src: "sha1:" + "a" * 40
+                   for src, _ in sp_mod._SP_MOD_CONFIG["iw4sp"]["cdn_files"]}
+        with patch.object(sp_mod, "cdn_digests", return_value=digests), \
              patch.object(sp_mod, "download", side_effect=download), \
              patch.object(sp_mod, "_fetch_iw_pad"):
             sp_mod.install_sp_mod("iw4sp", str(root), source="own")

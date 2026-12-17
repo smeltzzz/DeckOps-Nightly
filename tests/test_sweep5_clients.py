@@ -164,7 +164,8 @@ class LaunchOptionResultTests(unittest.TestCase):
     def _t6(self, root, written):
         def download(url, dest, *args, **kwargs):
             Path(dest).write_bytes(b"new")
-        with patch.object(t6sp_mod, "github_asset", return_value=("https://example.invalid/asset", None)), \
+        with patch.object(t6sp_mod, "github_asset",
+                          return_value=("https://example.invalid/asset", "sha256:" + "a" * 64)), \
              patch.object(t6sp_mod, "_download", side_effect=download), \
              patch("wrapper.set_launch_options", return_value=written):
             t6sp_mod.install_t6sp_mod({"install_dir": str(root)}, "steam", "", "", source="steam")
@@ -219,7 +220,8 @@ class LaunchOptionResultTests(unittest.TestCase):
                                    launcher if dest.endswith("launcher.zip") else b"dll")
         messages = []
         with tempfile.TemporaryDirectory() as tmp, \
-             patch.object(iw4x, "github_asset", return_value=("https://example.invalid/asset", None)), \
+             patch.object(iw4x, "github_asset",
+                          return_value=("https://example.invalid/asset", "sha256:" + "a" * 64)), \
              patch.object(iw4x, "_download", side_effect=download), \
              patch("wrapper.clear_launch_options"), \
              patch("wrapper.set_launch_options", return_value=0), \

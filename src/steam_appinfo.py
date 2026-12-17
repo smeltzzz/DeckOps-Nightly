@@ -261,6 +261,123 @@ def _relabel(launch, exe: bytes, text: bytes) -> bool:
     return changed
 
 
+def _entries_edit(entries):
+    """Build the launch-node edit function shared by add and batch reapply."""
+    def edit(launch):
+        changed = False
+        for e in entries:
+            if e.get("tag"):
+                changed |= _tag(launch, e["executable"].encode(), e["tag"].encode())
+                continue
+            if e.get("hide"):
+                changed |= _hide(launch, e["executable"].encode())
+                continue
+            if e.get("label"):
+                changed |= _relabel(launch, e["executable"].encode(), e["label"].encode())
+                continue
+            new = _entry_node(e)
+            hit = next((item for item in launch if item[0] == _T_DICT and
+                        (_get(item[2], "executable") or [0, 0, b""])[2] == e["executable"].encode()), None)
+            if hit:
+                if hit[2] != new:
+                    hit[2] = new; changed = True
+                continue
+            nxt = max((int(k) for _, k, _ in launch if k.isdigit()), default=-1) + 1
+            launch.append([_T_DICT, str(nxt), new]); changed = True
+        return changed
+    return edit
+
+
+def _write_ai(path: str, ai) -> bool:
+    """Durably replace appinfo.vdf once, preserving its permissions."""
+    backup = path + ".bak"
+    tmp = None
+    try:
+        # Only the first edit saves the file as Steam made it: refreshing this
+        # copy on every edit left .bak holding an already-modified file,
+        # exactly when someone would reach for it.
+        if not os.path.exists(backup):
+            shutil.copy2(path, backup)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+        with os.fdopen(fd, "wb") as f:
+            f.write(ai.data)
+            f.flush()
+            os.fsync(f.fileno())
+        # mkstemp makes 0600. Leave appinfo.vdf with the permissions Steam gave
+        # it instead of making one file in appcache/ owner-only.
+        os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+        os.replace(tmp, path)
+        tmp = None
+    except OSError as ex:
+        _log.warning(f"appinfo.vdf write failed: {ex}")
+        return False
+    finally:
+        if tmp and os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return True
+
+
+def _edit_launch_many(steam_root: str, operations) -> bool:
+    """Apply many (appid, edit) operations with one read and one rewrite.
+
+    Steam menus are recorded per appid; reapply_all used to load, copy and
+    fsync the whole (often tens of MB) appinfo.vdf for every appid.
+    """
+    path = appinfo_path(steam_root)
+    bad = (OSError, ValueError, IndexError, struct.error)
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        ai = _AppInfo(raw)
+    except bad as ex:
+        _log.warning(f"appinfo.vdf unreadable: {ex}")
+        return False
+
+    grouped = {}
+    for appid, edit in operations:
+        grouped.setdefault(int(appid), []).append(edit)
+
+    pending = []
+    for appid, edits in grouped.items():
+        try:
+            span = ai.find_app(appid)
+            if not span:
+                _log.info(f"appinfo: app {appid} not cached yet, launch menu skipped")
+                continue
+            start, end = span
+            header = _HDR.unpack_from(ai.data, start + 8)
+            kv = bytes(ai.data[start + 8 + _HDR.size:end])
+            node, used = ai.parse_kv(kv)
+            if used != len(kv) or ai.encode_kv(node) != kv:
+                _log.warning(f"appinfo: app {appid} did not round-trip, launch menu skipped")
+                continue
+        except bad as ex:
+            _log.warning(f"appinfo: app {appid} unreadable ({ex}), launch menu skipped")
+            continue
+        launch = _dict(_dict(_dict(node, "appinfo") or [], "config") or [], "launch")
+        if launch is None:
+            _log.info(f"appinfo: app {appid} has no launch config, skipped")
+            continue
+        changed = False
+        for edit in edits:
+            try:
+                changed |= bool(edit(launch))
+            except (TypeError, ValueError, KeyError, AttributeError) as ex:
+                _log.warning(f"appinfo: skipping bad edit for app {appid}: {ex}")
+        if changed:
+            pending.append((start, end, header, node))
+
+    if not pending:
+        return True
+    # Replace from the end so the earlier recorded offsets stay valid.
+    for start, end, header, node in sorted(pending, key=lambda item: item[0], reverse=True):
+        ai.replace_app(start, end, header, node)
+    return _write_ai(path, ai)
+
+
 def _edit_launch(steam_root: str, appid: int, edit) -> bool:
     """Load appinfo.vdf, run edit(launch_node) on one app, write back if it changed."""
     path = appinfo_path(steam_root)
@@ -301,34 +418,7 @@ def _edit_launch(steam_root: str, appid: int, edit) -> bool:
         return True
 
     ai.replace_app(start, end, header, node)
-    backup = path + ".bak"
-    tmp = None
-    try:
-        # Only the first edit saves the file as Steam made it: refreshing this
-        # copy on every edit left .bak holding an already-modified file,
-        # exactly when someone would reach for it.
-        if not os.path.exists(backup):
-            shutil.copy2(path, backup)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-        with os.fdopen(fd, "wb") as f:
-            f.write(ai.data)
-            f.flush()
-            os.fsync(f.fileno())
-        # mkstemp makes 0600. Leave appinfo.vdf with the permissions Steam gave
-        # it instead of making one file in appcache/ owner-only.
-        os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
-        os.replace(tmp, path)
-        tmp = None
-    except OSError as ex:
-        _log.warning(f"appinfo.vdf write failed: {ex}")
-        return False
-    finally:
-        if tmp and os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-    return True
+    return _write_ai(path, ai)
 
 
 def _record(appid, entries=None, remove=None):
@@ -362,30 +452,7 @@ def add_launch_entries(steam_root: str, appid: int, entries: list, record: bool 
     that argument to the stock entries running its executable; "hide": True
     hides those stock entries from the picker; "label" renames them.
     """
-    def edit(launch):
-        changed = False
-        for e in entries:
-            if e.get("tag"):
-                changed |= _tag(launch, e["executable"].encode(), e["tag"].encode())
-                continue
-            if e.get("hide"):
-                changed |= _hide(launch, e["executable"].encode())
-                continue
-            if e.get("label"):
-                changed |= _relabel(launch, e["executable"].encode(), e["label"].encode())
-                continue
-            new = _entry_node(e)
-            hit = next((item for item in launch if item[0] == _T_DICT and
-                        (_get(item[2], "executable") or [0, 0, b""])[2] == e["executable"].encode()), None)
-            if hit:
-                if hit[2] != new:
-                    hit[2] = new; changed = True
-                continue
-            nxt = max((int(k) for _, k, _ in launch if k.isdigit()), default=-1) + 1
-            launch.append([_T_DICT, str(nxt), new]); changed = True
-        return changed
-
-    ok = _edit_launch(steam_root, appid, edit)
+    ok = _edit_launch(steam_root, appid, _entries_edit(entries))
     if record and ok:
         _record(appid, entries=entries)
     return ok
@@ -414,13 +481,20 @@ def forget_launch_entries(appid: int, executables: list):
 
 
 def reapply_all(steam_root: str):
-    """Re-add every recorded menu; Steam may have refreshed appinfo since."""
+    """Re-add every recorded menu in one appinfo.vdf read/write pass."""
     import config as cfg
     menus = cfg.load().get("launch_menus", {})
+    operations = []
     for appid, entries in (menus.items() if isinstance(menus, dict) else ()):
         # One bad record must not stop the rest being reapplied.
         try:
             entries = [e for e in entries if isinstance(e, dict) and e.get("executable")]
-            add_launch_entries(steam_root, int(appid), entries, record=False)
+            if entries:
+                operations.append((int(appid), _entries_edit(entries)))
         except (TypeError, ValueError, KeyError, AttributeError) as ex:
             _log.warning(f"appinfo: skipping bad launch_menus record for {appid!r}: {ex}")
+    if operations:
+        try:
+            _edit_launch_many(steam_root, operations)
+        except (TypeError, ValueError, KeyError, AttributeError) as ex:
+            _log.warning(f"appinfo: could not reapply launch menus: {ex}")

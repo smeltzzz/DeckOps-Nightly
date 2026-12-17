@@ -1146,7 +1146,8 @@ def launch_bootstrapper_lcd(on_progress=None):
         f"heroic://launch?appName={BOOTSTRAP_APP_NAME}&runner=sideload"
     )
     try:
-        proc = subprocess.Popen(
+        from proc import popen as _managed_popen
+        proc = _managed_popen(
             [
                 "flatpak", "run", HEROIC_FLATPAK_ID,
                 "--no-gui", "--no-sandbox",

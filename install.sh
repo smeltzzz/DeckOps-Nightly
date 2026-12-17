@@ -91,8 +91,8 @@ command -v python3 &>/dev/null || die "Python 3 is not installed."
 command -v curl    &>/dev/null || die "curl is not installed."
 # ZIP extraction uses Python so no archive path is written before validation.
 
-PYTHON_VER=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
+PYTHON_VER=$(python3 -I -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
     || die "Python 3.10 or newer is required (found $PYTHON_VER)."
 success "Python $PYTHON_VER found."
 
@@ -198,7 +198,7 @@ fi
 PREVIOUS_LIST="none"
 if [[ "$PREVIOUS_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$PREVIOUS_SHA" != "$INITIAL_SHA" ]; then
     PREVIOUS_LIST="$(mktemp /tmp/deckops_previous_XXXXXX)"
-    if ! (set -o pipefail; curl -sf --max-time 20 \
+    if ! (set -o pipefail; curl -q -sf --proto '=https' --proto-redir '=https' --max-time 20 \
             "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${PREVIOUS_SHA}?recursive=1" \
             | python3 -I "$EXTRACTED/src/update_manifest.py" tree > "$PREVIOUS_LIST" 2>/dev/null); then
         rm -f "$PREVIOUS_LIST"
@@ -254,7 +254,7 @@ if [ ! -f "$MUSIC_DIR/$MUSIC_FILE" ]; then
     # treated as "already present" on every later install, so the music stayed broken.
     # Stall limits as for the archive: the music is optional and must not hang the install.
     MUSIC_PART="$MUSIC_DIR/$MUSIC_FILE.part"
-    if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 1024 --speed-time 60 "$MUSIC_URL" -o "$MUSIC_PART" \
+    if curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 1024 --speed-time 60 "$MUSIC_URL" -o "$MUSIC_PART" \
             && mv -f "$MUSIC_PART" "$MUSIC_DIR/$MUSIC_FILE"; then
         success "Background music downloaded."
     else

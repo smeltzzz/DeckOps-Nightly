@@ -30,6 +30,8 @@ from steam_common import write_json
 # Rattpak's releases; the pinned URLs are only used if the GitHub API lookup fails
 _REPO = "Rattpak/T6SP-Mod-Release"
 _PIN = "https://github.com/Rattpak/T6SP-Mod-Release/releases/download/v1.0.0-Beta/"
+_PIN_EXE_DIGEST = "sha256:9224396f424e6c010f0e91f9893d453eb99c7265735fc785f9b5f166fa4394e7"
+_PIN_DLL_DIGEST = "sha256:965d010e8fdfbb454fb830d4e3ee108218223cbb101585f2c8ae407e63e956b5"
 
 MOD_EXE = "T6SP-Mod.exe"
 APPID = 202970
@@ -71,9 +73,13 @@ def install_t6sp_mod(game: dict, steam_root: str,
     # them), the exe and dll would come from different releases. Use the
     # pinned pair for both instead. The pinned fallback has no published
     # digest, so authenticity cannot be verified if GitHub's API is down.
-    if exe_url.startswith(_PIN) != dll_url.startswith(_PIN):
-        exe_url, exe_dg = _PIN + "T6SP-Mod.exe", None
-        dll_url, dll_dg = _PIN + "t6sp-mod.dll", None
+    if exe_url.startswith(_PIN) or dll_url.startswith(_PIN):
+        # One pinned lookup means the other must use the same release pair.
+        exe_url, exe_dg = _PIN + "T6SP-Mod.exe", _PIN_EXE_DIGEST
+        dll_url, dll_dg = _PIN + "t6sp-mod.dll", _PIN_DLL_DIGEST
+    if not exe_dg or not dll_dg:
+        raise RuntimeError("Could not verify the T6SP-MOD release files (no published "
+                           "digest). Nothing was changed; try again shortly.")
 
     # Do not replace either playable file until both downloads succeed. A
     # failed second download or commit restores the previous exe/DLL pair.

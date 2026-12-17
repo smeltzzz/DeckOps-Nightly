@@ -20,6 +20,7 @@ from qt import QFont, QFontDatabase, QKeyEvent
 
 import config as cfg
 from identity import BUILD_BADGE, BRANCH
+from i18n import tr
 from log import get_logger
 from ui_theme import (
     C_BG, C_CARD, C_SURFACE, C_LINE, C_TEXT, C_DIM, C_IW, C_TREY,
@@ -82,18 +83,17 @@ def _copy_log_to_clipboard(status_widget=None):
         app = QApplication.instance()
         if app is not None:
             app.clipboard().setText(tail)
-        helper_ok = False
-        try:
-            from depot_downgrade import copy_to_clipboard
-            helper_ok = copy_to_clipboard(tail)
-        except Exception:
-            if app is None:
+        else:
+            helper_ok = False
+            try:
+                from depot_downgrade import copy_to_clipboard
+                helper_ok = copy_to_clipboard(tail)
+            except Exception:
                 raise
-            _log.debug("clipboard helper failed; Qt clipboard was set", exc_info=True)
-        if app is None and not helper_ok:
-            # No Qt clipboard and no helper took the text: don't claim a copy
-            # that never happened.
-            raise RuntimeError("no clipboard available (install wl-clipboard or xclip)")
+            if not helper_ok:
+                # No Qt clipboard and no helper took the text: don't claim a
+                # copy that never happened.
+                raise RuntimeError("no clipboard available (install wl-clipboard or xclip)")
         if status_widget:
             status_widget.setText("Log copied to clipboard (last 200 lines)")
     except FileNotFoundError:
@@ -108,8 +108,10 @@ def _copy_log_to_clipboard(status_widget=None):
 # Branch accent — green for stable, orange for nightly. Game-family color is
 # never used as the sole indication of success or failure.
 C_ACCENT    = C_IW if BRANCH == "stable" else C_TREY
-C_ACCENT_BG = "#203321" if BRANCH == "stable" else "#3A2619"
-C_FAIL_TEXT = "#FF817A"     # failure text on dark surfaces (log lines, marks)
+_HIGH_CONTRAST = os.environ.get("DECKOPS_HIGH_CONTRAST") == "1"
+C_ACCENT_BG = (("#0D2B10" if _HIGH_CONTRAST else "#1B2B1C") if BRANCH == "stable"
+               else ("#3D2200" if _HIGH_CONTRAST else "#3A2619"))
+C_FAIL_TEXT = "#FFB3AE" if _HIGH_CONTRAST else "#FF817A"
 
 
 # ── Deck scale ────────────────────────────────────────────────────────────────
@@ -127,14 +129,14 @@ FOCUS_RING_W    = 3     # focus ring width, px
 # a screen header that names the screen must use the same text (header labels
 # are upper-cased the same way), so the two never disagree.
 SCREEN_TITLES = {
-    "BootstrapScreen":     "Opening",
-    "SetupFlowScreen":     "Device Setup",
-    "SetupScreen":         "Select Games",
-    "InstallScreen":       "Installation",
-    "ManagementScreen":    "Game Library",
-    "ConfigureScreen":     "Settings",
-    "SetupCompleteScreen": "Field Guide",
-    "UpdateScreen":        "Game Updates",
+    "BootstrapScreen":     tr("screen.opening"),
+    "SetupFlowScreen":     tr("screen.device_setup"),
+    "SetupScreen":         tr("screen.select_games"),
+    "InstallScreen":       tr("screen.installation"),
+    "ManagementScreen":    tr("screen.game_library"),
+    "ConfigureScreen":     tr("screen.settings"),
+    "SetupCompleteScreen": tr("screen.field_guide"),
+    "UpdateScreen":        tr("screen.game_updates"),
 }
 
 
@@ -146,16 +148,16 @@ def screen_title(name: str) -> str:
 # Standard button and navigation wording. "Game Library" is the only name for
 # the post-install home screen ("My Games" is retired).
 LABELS = {
-    "back":                 "Back",
-    "continue":             "Continue",
-    "back_to_library":      "Back to Game Library",
-    "continue_to_library":  "Continue to Game Library",
-    "back_to_selection":    "Back to Game Selection",
+    "back":                 tr("label.back"),
+    "continue":             tr("label.continue"),
+    "back_to_library":      tr("label.back_to_library"),
+    "continue_to_library":  tr("label.continue_to_library"),
+    "back_to_selection":    tr("label.back_to_selection"),
     "library":              SCREEN_TITLES["ManagementScreen"],
     "settings":             SCREEN_TITLES["ConfigureScreen"],
     "field_guide":          SCREEN_TITLES["SetupCompleteScreen"],
     "game_updates":         SCREEN_TITLES["UpdateScreen"],
-    "offline_badge":        "offline",
+    "offline_badge":        tr("label.offline"),
 }
 
 
@@ -421,8 +423,10 @@ def _button_style(color):
         f"border:{FOCUS_RING_W}px solid transparent;"
         "border-radius:8px;padding:0 18px;}"
         f"QPushButton:hover{{border-color:{C_DIM};}}"
+        f"QPushButton:checked{{background:{C_ACCENT_BG};color:{C_TEXT};"
+        f"border:{FOCUS_RING_W}px solid {C_ACCENT};}}"
+        f"QPushButton:checked:focus{{border:{FOCUS_RING_W}px solid {C_FOCUS};}}"
         f"QPushButton:focus{{border:{FOCUS_RING_W}px solid {C_FOCUS};}}"
-        f"QPushButton:checked{{border:{FOCUS_RING_W}px solid {C_FOCUS};}}"
         f"QPushButton:pressed{{background:{C_SURFACE};color:{C_TEXT};}}"
         f"QPushButton:disabled{{background:{C_CARD};color:{C_DIM};border-color:{C_LINE};}}"
     )
@@ -444,8 +448,8 @@ def _lbl(text, size=14, color="#FFF", bold=False, align=Qt.AlignmentFlag.AlignCe
     w.setWordWrap(wrap); w.setStyleSheet(f"color:{color};background:transparent;")
     return w
 
-def _header_bar():
-    """Shared compact screen header; screen-specific actions follow the build badge."""
+def _header_bar(title=None, accent=C_IW):
+    """Shared compact screen header; screen-specific actions follow the title."""
     hdr = QWidget(); hdr.setFixedHeight(60)
     hdr.setObjectName("deckopsHeader")
     hdr.setStyleSheet(f"QWidget#deckopsHeader{{background:{C_CARD};border-bottom:1px solid {C_LINE};}}")
@@ -461,7 +465,13 @@ def _header_bar():
     # badge became a tall orange slab. Keep it at its text height, centered.
     b.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
     b.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    hl.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter); hl.addStretch()
+    hl.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
+    if title:
+        hl.addSpacing(10)
+        t = _lbl(str(title).upper(), FONT_ACTION, accent, bold=True, wrap=False)
+        t.setAccessibleName(f"{str(title).title()} screen")
+        hl.addWidget(t, 0, Qt.AlignmentFlag.AlignVCenter)
+    hl.addStretch()
     return hdr, hl
 
 def _badge(text, color, w, h=30, size=10, radius=6):
@@ -662,7 +672,9 @@ def _show_preflight(parent, checks) -> bool:
         + "".join(rows))
     go = msg.addButton("Install Anyway", QMessageBox.ButtonRole.AcceptRole)
     back = msg.addButton("Go Back", QMessageBox.ButtonRole.RejectRole)
-    msg.setDefaultButton(back if level == _pf.BLOCK else go)
+    default = back if level == _pf.BLOCK else go
+    getattr(msg, "setDefaultButton", lambda *_: None)(default)
+    getattr(default, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
     msg.exec()
     return msg.clickedButton() is go
 
@@ -738,7 +750,8 @@ QScrollBar::handle:vertical:hover {{ background:{C_DIM}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
 QProgressBar {{ background:{C_SURFACE}; color:{C_TEXT}; border:1px solid {C_LINE}; border-radius:6px; text-align:center; }}
 QProgressBar::chunk {{ background:{C_ACCENT}; border-radius:5px; }}
-QCheckBox, QRadioButton {{ spacing:10px; background:transparent; font-size:{FONT_ACTION}pt; border:{ring}px solid transparent; border-radius:6px; padding:2px 6px; }}
+QCheckBox, QRadioButton {{ spacing:10px; background:transparent; font-size:{FONT_ACTION}pt; border:{ring}px solid transparent; border-radius:6px; padding:2px 6px; min-height:40px; }}
+QCheckBox:disabled, QRadioButton:disabled {{ color:{C_DIM}; }}
 QCheckBox::indicator {{ width:{ind}px; height:{ind}px; border:2px solid {C_LINE}; border-radius:6px; background:{C_SURFACE}; }}
 QCheckBox::indicator:checked {{ background:{C_IW}; border-color:{C_IW}; image:url("{check}"); }}
 QCheckBox::indicator:disabled {{ background:{C_CARD}; border-color:{C_LINE}; }}
@@ -751,7 +764,7 @@ QMessageBox QPushButton:hover, QDialogButtonBox QPushButton:hover {{ border-colo
 QMessageBox QPushButton:focus, QDialogButtonBox QPushButton:focus {{ border:{ring}px solid {C_FOCUS}; }}
 QMessageBox QPushButton:pressed, QDialogButtonBox QPushButton:pressed {{ background:{C_SURFACE}; }}
 QMessageBox QLabel {{ font-size:{FONT_BODY}pt; }}
-QSlider {{ background:transparent; min-height:32px; border:2px solid transparent; border-radius:6px; }}
+QSlider {{ background:transparent; min-height:44px; border:2px solid transparent; border-radius:6px; }}
 QSlider:focus {{ border:2px solid {C_FOCUS}; }}
 QSlider::groove:horizontal {{ height:8px; background:{C_SURFACE}; border:1px solid {C_LINE}; border-radius:4px; }}
 QSlider::sub-page:horizontal {{ background:{C_ACCENT}; border-radius:4px; }}
@@ -921,10 +934,78 @@ def _install_scroll_follow():
 def _no_focus_scroll(sa):
     """Keep a QScrollArea out of the focus chain (so the D-pad goes to the
     widgets inside it, not to the area's own scrolling) and have it scroll the
-    focused child into view. Returns sa."""
+    focused child into view. Also allow touch-drag scrolling on handhelds.
+    Returns sa."""
     sa.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     _install_scroll_follow()
+    try:
+        from qt import QScroller
+        gesture = getattr(getattr(QScroller, "ScrollerGestureType", QScroller),
+                          "TouchGesture", getattr(QScroller, "TouchGesture", None))
+        if gesture is not None and sa.viewport() is not None:
+            QScroller.grabGesture(sa.viewport(), gesture)
+    except (ImportError, AttributeError, TypeError, RuntimeError):
+        pass
     return sa
+
+
+def _announce(widget, text=None) -> bool:
+    """Ask Qt to announce a status/result change to screen readers.
+
+    Qt only sends accessibility events while an AT client is active, so this
+    is a no-op during normal use. QAccessibleAnnouncementEvent is used when
+    the Qt binding provides it; Alert works on Qt 5 and Qt 6.
+    """
+    if text is not None:
+        try:
+            widget.setText(text)
+        except (AttributeError, RuntimeError):
+            return False
+    message = text if text is not None else (
+        widget.accessibleName() or widget.text() if hasattr(widget, "text") else "")
+    message = str(message or "")
+    # PyQt6 does not expose QAccessibleEvent. Updating the accessible name and
+    # description makes Qt emit its own NameChanged/DescriptionChanged events,
+    # and focus moves to a result text/action provide a reliable fallback.
+    if message:
+        for setter, value in (("setAccessibleName", message),
+                              ("setAccessibleDescription", message)):
+            try:
+                getattr(widget, setter)(value)
+            except (AttributeError, RuntimeError):
+                pass
+    try:
+        import qt as _qt
+        qa = getattr(_qt, "QAccessible", None)
+        if qa is not None and qa.isActive():
+            announce_cls = getattr(_qt, "QAccessibleAnnouncementEvent", None)
+            if announce_cls is not None and message:
+                event = announce_cls(widget, message)
+                if hasattr(event, "setPoliteness"):
+                    try:
+                        event.setPoliteness(qa.AnnouncementPoliteness.Polite)
+                    except (AttributeError, TypeError):
+                        pass
+            else:
+                event_cls = getattr(_qt, "QAccessibleEvent", None)
+                if event_cls is None:
+                    return bool(message)
+                event = event_cls(widget, qa.Event.Alert)
+            qa.updateAccessibility(event)
+            return True
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        pass
+    return bool(message) and hasattr(widget, "setAccessibleName")
+
+
+def _announce_progress(widget, value: int) -> bool:
+    """Announce a progress milestone without firing on every percentage tick."""
+    desc = f"{int(value)} percent complete"
+    try:
+        widget.setAccessibleDescription(desc)
+        return True
+    except (AttributeError, RuntimeError):
+        return False
 
 
 def _a11y_id(widget, ident: str):
@@ -1049,6 +1130,48 @@ def _nav_enabled(widget) -> bool:
     return False
 
 
+def _spatial_target(fw, key):
+    """Nearest visible focusable widget in the pressed arrow direction.
+
+    D-pad navigation used to treat Down/Right and Up/Left as Tab/Backtab, so
+    Down moved sideways through a card grid. Geometry decides first; the
+    caller falls back to linear Tab order when nothing lies that way.
+    """
+    try:
+        modal = QApplication.activeModalWidget()
+        root = modal if modal is not None else fw.window()
+        stack = getattr(root, "stack", None)
+        if isinstance(stack, QStackedWidget):
+            root = stack.currentWidget() or root
+        if root is None or not (root is fw or root.isAncestorOf(fw)):
+            return None
+        pos = fw.mapToGlobal(fw.rect().center())
+        best = None
+        best_score = None
+        for w in root.findChildren(QWidget):
+            if w is fw or not _is_nav_candidate(w):
+                continue
+            c = w.mapToGlobal(w.rect().center())
+            dx, dy = c.x() - pos.x(), c.y() - pos.y()
+            if key == Qt.Key.Key_Right:
+                primary, secondary = dx, abs(dy)
+            elif key == Qt.Key.Key_Left:
+                primary, secondary = -dx, abs(dy)
+            elif key == Qt.Key.Key_Down:
+                primary, secondary = dy, abs(dx)
+            else:
+                primary, secondary = -dy, abs(dx)
+            if primary <= 4:
+                continue
+            # Prefer the same row/column, then the nearest aligned widget.
+            score = primary + secondary * (0.25 if secondary <= 32 else 2.5)
+            if best_score is None or score < best_score:
+                best, best_score = w, score
+        return best
+    except RuntimeError:
+        return None
+
+
 class _ControllerNav(QObject):
     """Application event filter mapping controller keys onto focus navigation.
     Only acts inside widgets that opted in with _nav_scope (any other window in
@@ -1107,6 +1230,12 @@ class _ControllerNav(QObject):
         # Arrow keys
         if _consumes_arrows(fw, key):
             return False
+        target = _spatial_target(fw, key)
+        if target is not None:
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
+            return True
+        # No widget in that direction: keep the old linear fallback so lists,
+        # single-column forms and the edges of a grid still wrap/advance.
         self._move(fw, key in _NEXT_KEYS)
         return True
 

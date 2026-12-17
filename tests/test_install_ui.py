@@ -510,7 +510,8 @@ class InstallUITests(unittest.TestCase):
 
     def test_iw5_wait_screen_still_shows_continue_when_the_clipboard_fails(self):
         inst = self.install
-        with patch("depot_downgrade.copy_to_clipboard", side_effect=OSError("no clipboard")):
+        with patch.object(ui_install.QApplication, "instance", return_value=None), \
+             patch("depot_downgrade.copy_to_clipboard", side_effect=OSError("no clipboard")):
             inst._show_iw5_dg_wait("download_depot 1 2 3", "Step 1")
         self.assertFalse(inst.iw5_dg_btn.isHidden())
         # The command now has its own selectable line (UI-7)
@@ -520,7 +521,8 @@ class InstallUITests(unittest.TestCase):
     def test_iw5_wait_screen_shows_the_command_when_no_clipboard_helper_took_it(self):
         inst = self.install
         # copy_to_clipboard() returns False (no exception) without wl-copy/xclip
-        with patch("depot_downgrade.copy_to_clipboard", return_value=False):
+        with patch.object(ui_install.QApplication, "instance", return_value=None), \
+             patch("depot_downgrade.copy_to_clipboard", return_value=False):
             inst._show_iw5_dg_wait("download_depot 1 2 3", "Step 1")
         self.assertIn("download_depot 1 2 3", inst.dg_cmd.text())
         self.assertNotIn("command copied", inst.manual_step.text())

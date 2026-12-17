@@ -1,4 +1,5 @@
 """guide_text.py - wording for the Setup Complete screen (no Qt, so it can be tested)."""
+from i18n import tr
 
 
 def how_to_start_text(setup: dict, lcd: bool) -> str:
@@ -25,12 +26,12 @@ def how_to_start_text(setup: dict, lcd: bool) -> str:
             line += " Multiplayer (CoD4x) is the separate DeckOps entry in your Steam library."
         lines.append(line)
     if steam("iw4mp"):
-        lines.append("MW2: Play starts the campaign. The Multiplayer button in its main menu starts IW4x.")
+        lines.append(tr("MW2: Play starts the campaign. The Multiplayer button in its main menu starts IW4x."))
     if steam("iw5mp"):
-        lines.append("MW3: Play starts the campaign. The Multiplayer button in its main menu starts Plutonium.")
+        lines.append(tr("MW3: Play starts the campaign. The Multiplayer button in its main menu starts Plutonium."))
     if steam("iw5mp_ds"):
-        lines.append("MW3 Dedicated Server: press Play on its own Steam tile and pick "
-                     "Play Plutonium Online to start the server.")
+        lines.append(tr("MW3 Dedicated Server: press Play on its own Steam tile and pick "
+                     "Play Plutonium Online to start the server."))
 
     # WaW is one Steam tile for every mode. BO1 / BO2 keep MP / Zombies on
     # their own tiles; only on OLED / Other does the campaign tile's menu get
@@ -38,7 +39,7 @@ def how_to_start_text(setup: dict, lcd: bool) -> str:
     menu_names = []
     tile_lines = []
     if steam("t4sp") or steam("t4mp"):
-        menu_names.append("WaW")
+        menu_names.append(tr("WaW"))
     for name, sp, others in (("BO1", "t5sp", (("t5mp", "Multiplayer"),)),
                              ("BO2", "t6sp", (("t6mp", "Multiplayer"), ("t6zm", "Zombies")))):
         modes = [label for k, label in others if steam(k)]
@@ -53,16 +54,13 @@ def how_to_start_text(setup: dict, lcd: bool) -> str:
                          else "Play starts the campaign (T6SP-Mod).")
         if modes:
             what = " and ".join(modes)
-            parts.append(f"{what} {'are' if len(modes) > 1 else 'is'} on "
-                         f"{'their' if len(modes) > 1 else 'its'} own Steam "
-                         f"{'tiles' if len(modes) > 1 else 'tile'}; press Play there.")
+            parts.append(tr("{p0} {p1} on {p2} own Steam {p3}; press Play there.", p0=what, p1='are' if len(modes) > 1 else 'is', p2='their' if len(modes) > 1 else 'its', p3='tiles' if len(modes) > 1 else 'tile'))
         tile_lines.append(f"{name}: " + " ".join(parts))
     if menu_names:
-        lines.append(f"{', '.join(menu_names[:-1]) + ' and ' if len(menu_names) > 1 else ''}{menu_names[-1]}: "
-                     "press Play and pick Campaign, Zombies or Multiplayer from the menu.")
+        lines.append(tr("{p0}{p1}: press Play and pick Campaign, Zombies or Multiplayer from the menu.", p0=', '.join(menu_names[:-1]) + ' and ' if len(menu_names) > 1 else '', p1=menu_names[-1]))
     lines += tile_lines
     if lcd and steam("t4mp"):
-        lines.append("WaW multiplayer is a separate DeckOps entry on the LCD Steam Deck.")
+        lines.append(tr("WaW multiplayer is a separate DeckOps entry on the LCD Steam Deck."))
     if any(e.get("source") == "own" for e in setup.values()):
-        lines.append("Games you added as non-Steam have a separate DeckOps entry for each mode.")
+        lines.append(tr("Games you added as non-Steam have a separate DeckOps entry for each mode."))
     return "\n\n".join(lines)

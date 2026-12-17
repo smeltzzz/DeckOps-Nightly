@@ -172,7 +172,9 @@ class DeckOpsWindow(QMainWindow):
     def _update_dbg_label(self, idx):
         w = self.stack.widget(idx)
         name = getattr(w, "screen_name", w.__class__.__name__)
-        self._screen_label.setText(screen_title(name).upper())
+        title = screen_title(name)
+        self._screen_label.setText(title.upper())
+        self.setWindowTitle(f"{title} - {APP_TITLE}")
         self._dbg_label.setText(f"[{idx}] {name}")
         self._muted = not _clean_enabled(cfg.get_music_enabled())
         self._sync_mute_button()
@@ -210,6 +212,11 @@ class DeckOpsWindow(QMainWindow):
             e.ignore()
             return
         _kill_audio()
+        try:
+            from proc import terminate_all
+            terminate_all()
+        except Exception:
+            pass
         inhibit.stop()
         super().closeEvent(e)
 

@@ -5,8 +5,10 @@ Screens: ManagementCard, ManagementScreen, SetupCompleteScreen,
          ConfigureScreen, UpdateScreen
 Extracted from ui_qt.py — all hardcoded stack indices replaced with named lookups.
 """
+from i18n import tr
 
-import os, subprocess, sys, shutil, threading, json, urllib.request, urllib.error, urllib.parse, compileall
+import os, re, subprocess, sys, shutil, threading, time, json, urllib.request, urllib.error, urllib.parse, compileall
+from contextlib import nullcontext
 
 from qt import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea,
@@ -23,7 +25,7 @@ import inhibit
 
 from ui_constants import (
     C_BG, C_CARD, C_SURFACE, C_LINE, C_TEXT, C_DIM, C_IW, C_TREY,
-    C_DARK_BTN, C_RED_BTN, C_FOCUS,
+    C_DARK_BTN, C_RED_BTN, C_FOCUS, C_FAIL_TEXT,
     font, _btn, _button_style, _lbl, _hdiv, _log_to_file, _log_html, _copy_log_to_clipboard,
     _Sigs, _detached_open, _header_bar, _header_path, _ask_iw4x_dlc,
     _show_preflight,
@@ -36,6 +38,7 @@ from ui_constants import (
     go_to, get_screen,
     FONT_BODY, FONT_ACTION, BTN_MIN_H, LABELS, screen_title,
     _no_focus_scroll, _chain_focus, _focus_first, _ensure_focus_in, _plain_marks, _a11y_id,
+    _announce, _announce_progress,
 )
 
 from guide_text import how_to_start_text
@@ -43,6 +46,23 @@ from identity import GITHUB_USER, GITHUB_REPO
 from log import get_logger
 
 _log = get_logger(__name__)
+
+# Optional cover art: one request per appid at a time, and a short cool-down
+# after a failure so rebuilding the Library does not spawn duplicate downloads.
+_IMAGE_LOCK = threading.Lock()
+_IMAGE_INFLIGHT = set()
+_IMAGE_FAILED = {}
+
+
+def _image_fetch_allowed(appid):
+    with _IMAGE_LOCK:
+        if appid in _IMAGE_INFLIGHT:
+            return False
+        failed = _IMAGE_FAILED.get(appid)
+        if failed is not None and time.monotonic() - failed < 600:
+            return False
+        _IMAGE_INFLIGHT.add(appid)
+        return True
 
 
 def _saved_music_volume():
@@ -98,14 +118,16 @@ def _confirm_game_update(parent, selected, extras=()):
     groups = {}
     for key, gd, game in selected:
         groups.setdefault(gd['base'], []).append(
-            f"{KEY_MODE_LABEL.get(key, key)} ({game.get('source', 'steam')})")
+            tr(f"{KEY_MODE_LABEL.get(key, key)} ({game.get('source', 'steam')})"))
     lines = [f"• {title} — {', '.join(modes)}" for title, modes in groups.items()]
     msg = QMessageBox(parent)
-    msg.setWindowTitle("Update Games")
-    msg.setText(f"Update {len(selected)} configured mode(s)?\n\n" + "\n".join(lines) +
-                ("\n\nAdditional Plutonium modes are included to keep shared files in sync."
-                 if extras else "") +
-                "\n\nYour saves will be backed up first. Steam will close during the update.")
+    msg.setWindowTitle(tr("Update Games"))
+    message = tr("Update {p0} configured mode(s)?", p0=len(selected))
+    message += "\n\n" + "\n".join(lines)
+    if extras:
+        message += "\n\n" + tr("Additional Plutonium modes are included to keep shared files in sync.")
+    message += "\n\n" + tr("Your saves will be backed up first. Steam will close during the update.")
+    msg.setText(message)
     msg.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
     msg.setDefaultButton(QMessageBox.StandardButton.No)
     return msg.exec() == QMessageBox.StandardButton.Yes
@@ -139,10 +161,14 @@ class _StatusLabel(QLabel):
             self.setVisible(False)
 
     def setText(self, text):
-        super().setText(_plain_marks(text or ""))
+        plain = _plain_marks(text or "")
+        super().setText(plain)
         if self._auto_hide:
             # An empty status line takes no room (Settings sections stay compact)
             self.setVisible(bool(text))
+        if plain and plain != getattr(self, "_last_announced", ""):
+            self._last_announced = plain
+            _announce(self)
 
 
 def _card_modes(keys, installed):
@@ -170,18 +196,64 @@ def _tree(api: str, sha: str) -> dict:
         d = json.loads(r.read())
     if d.get("truncated"):
         raise RuntimeError("GitHub's file list came back incomplete")
-    return {e["path"]: (e["sha"], e["mode"], e.get("size", 0)) for e in d.get("tree", []) if e.get("type") == "blob"}
+    from update_manifest import _path as _manifest_path
+    out = {}
+    for e in d.get("tree", []):
+        if e.get("type") != "blob":
+            continue
+        path = _manifest_path(e.get("path"), allow_protected=True)
+        sha = str(e.get("sha", ""))
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise RuntimeError("GitHub returned an invalid file hash")
+        if e.get("mode") not in ("100644", "100755"):
+            raise RuntimeError("GitHub returned an unsupported file mode")
+        out[path] = (sha, e["mode"], e.get("size", 0))
+    return out
 
 
 # {path: (size, mtime_ns, blob sha)}: an update check re-hashed every file in
-# the install (the offline launcher exe included) each time it ran.
+# the install (the offline launcher exe included) each time it ran. Persisted
+# under logs/ (preserved by updates) so a Nightly restart does not re-read the
+# large binaries and artwork.
 _BLOB_CACHE: dict = {}
+_BLOB_CACHE_PATH = os.path.join(PROJECT_ROOT, "logs", ".deckops_blob_cache.json")
+_BLOB_CACHE_LOADED = False
+
+
+def _load_blob_cache():
+    global _BLOB_CACHE_LOADED
+    if _BLOB_CACHE_LOADED:
+        return
+    _BLOB_CACHE_LOADED = True
+    try:
+        with open(_BLOB_CACHE_PATH, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            for path, entry in list(raw.items())[:10000]:
+                if (isinstance(path, str) and isinstance(entry, list) and len(entry) == 3
+                        and isinstance(entry[0], int) and isinstance(entry[1], int)
+                        and isinstance(entry[2], str)):
+                    _BLOB_CACHE[path] = (entry[0], entry[1], entry[2])
+    except (OSError, ValueError):
+        pass
+
+
+def _save_blob_cache():
+    try:
+        os.makedirs(os.path.dirname(_BLOB_CACHE_PATH), exist_ok=True)
+        tmp = _BLOB_CACHE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({p: list(v) for p, v in list(_BLOB_CACHE.items())[-5000:]}, f)
+        os.replace(tmp, _BLOB_CACHE_PATH)
+    except OSError:
+        _log.debug("could not persist update hash cache", exc_info=True)
 
 
 def _cached_blob_sha(path: str, want_size: int = None) -> str | None:
     """Git blob sha of path, reusing the last result while size and mtime are
     unchanged. None (without hashing) when the size already differs from want_size."""
     from steam_common import git_blob_sha
+    _load_blob_cache()
     st = os.stat(path)
     if want_size is not None and want_size and st.st_size != want_size:
         return None
@@ -212,8 +284,8 @@ def _remote_changes(removed: bool = False):
     api = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}"
     with urllib.request.urlopen(urllib.request.Request(f"{api}/commits/main", headers=_HDR), timeout=10) as r:
         remote_sha = json.loads(r.read()).get("sha", "")
-    if not remote_sha:
-        raise RuntimeError("GitHub returned no commit")
+    if not isinstance(remote_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", remote_sha):
+        raise RuntimeError("GitHub returned no valid commit")
     want = _tree(api, remote_sha)
     stale = {}
     for path, (sha, mode, size) in want.items():
@@ -233,6 +305,7 @@ def _remote_changes(removed: bool = False):
         except Exception:
             # e.g. the installed commit is gone after a force push; leftovers stay
             _log.warning("could not list files of installed version %s", local_sha, exc_info=True)
+    _save_blob_cache()
     return local_sha, remote_sha, stale, gone
 
 
@@ -370,7 +443,7 @@ class ManagementCard(QFrame):
         self._img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._img.setFont(font(10, True))
         self._img.setWordWrap(True)
-        self._img.setText("NO ARTWORK\nAVAILABLE")
+        self._img.setText(tr("NO ARTWORK\nAVAILABLE"))
         self._img.setStyleSheet(f"color:{C_DIM};background:transparent;border:none;")
         self._dim_art = state != "Ready"
         self._img_container = img_container
@@ -388,11 +461,17 @@ class ManagementCard(QFrame):
         self._state_label = _lbl(state.upper(), FONT_BODY,
                                   color if state == "Ready" else C_TREY if ik or self._is_lan else C_DIM,
                                   bold=True, align=Qt.AlignmentFlag.AlignLeft, wrap=False)
-        self._state_label.setAccessibleName(f"{name}: {state}")
+        self._state_label.setAccessibleName(tr(f"{name}: {state}"))
         il.addWidget(self._state_label)
         summary = _lbl(detail, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         self._summary_label = summary
         il.addWidget(summary)
+        if any(k in ("iw4sp", "iw5sp") for k in keys):
+            warning = _lbl(tr("Do not play Special Ops: known remote-code-execution risk."),
+                           FONT_BODY, C_FAIL_TEXT, bold=True, align=Qt.AlignmentFlag.AlignLeft)
+            warning.setAccessibleName(
+                tr("Warning: do not play Special Ops; known remote-code-execution risk."))
+            il.addWidget(warning)
         il.addStretch()
         top.addWidget(info, 1)
         lay.addLayout(top)
@@ -410,7 +489,7 @@ class ManagementCard(QFrame):
             b.setStyleSheet(b.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             b.setMinimumWidth(0)
-            b.setAccessibleName(f"{name}: {text}")
+            b.setAccessibleName(tr(f"{name}: {text}"))
             if tip:
                 b.setToolTip(tip)
                 b.setAccessibleDescription(tip)
@@ -457,14 +536,20 @@ class ManagementCard(QFrame):
             cached = _header_path(self._appid)
             if os.path.exists(cached):
                 self._raw_pixmap = QPixmap(cached)
-            else:
+            elif _image_fetch_allowed(self._appid):
                 self._img_sigs = _Sigs()
                 self._img_sigs.log.connect(self._on_image_fetched)
                 try:
                     threading.Thread(target=self._fetch, args=(self._appid,), daemon=True).start()
                 except Exception:
+                    with _IMAGE_LOCK:
+                        _IMAGE_INFLIGHT.discard(self._appid)
                     # Cover art is optional; keep the placeholder and the game actions.
                     _log.debug("cover download could not start", exc_info=True)
+            else:
+                retry = _header_path(self._appid)
+                if os.path.exists(retry):
+                    self._raw_pixmap = QPixmap(retry)
         self._scale_image()
         self.fit_width(_LIBRARY_CARD_W)
 
@@ -510,16 +595,23 @@ class ManagementCard(QFrame):
 
     def _fetch(self, appid):
         url = SP_IMAGE_URLS.get(appid)
-        if not url:
-            return
         try:
+            if not url:
+                return
             from net import download
             dest = _header_path(appid)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            download(url, dest, timeout=10)
+            download(url, dest, timeout=10, tries=1)
+            with _IMAGE_LOCK:
+                _IMAGE_FAILED.pop(appid, None)
             self._img_sigs.log.emit(dest)
         except Exception:
+            with _IMAGE_LOCK:
+                _IMAGE_FAILED[appid] = time.monotonic()
             _log.debug("image load failed", exc_info=True)
+        finally:
+            with _IMAGE_LOCK:
+                _IMAGE_INFLIGHT.discard(appid)
 
 
 # ── ManagementScreen ──────────────────────────────────────────────────────────
@@ -528,25 +620,24 @@ class ManagementScreen(QWidget):
         super().__init__(); self.stack=stack; self.installed={}; self.screen_name = "ManagementScreen"
         lay = QVBoxLayout(self); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
 
-        hdr, hl = _header_bar()
-        hl.addWidget(_lbl(screen_title("ManagementScreen").upper(), 12, C_IW, bold=True, wrap=False))
+        hdr, hl = _header_bar(screen_title("ManagementScreen"))
         lay.addWidget(hdr)
 
         # Separate toolbar: the logo never competes with actions at 800x500.
         toolbar = QWidget(); toolbar.setStyleSheet(f"background:{C_CARD};")
         actions = QHBoxLayout(toolbar)
         actions.setContentsMargins(12, 4, 12, 8); actions.setSpacing(6)
-        add_btn = _btn("Add Games", C_IW, size=FONT_ACTION, h=BTN_MIN_H)
+        add_btn = _btn(tr("Add Games"), C_IW, size=FONT_ACTION, h=BTN_MIN_H)
         add_btn.clicked.connect(self._add_games)
-        self._game_update_btn = _btn("Update Games", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self._game_update_btn = _btn(tr("Update Games"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self._game_update_btn.clicked.connect(self._update_all_games)
         cfg_btn = _btn(LABELS["settings"], C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         cfg_btn.clicked.connect(lambda: go_to(self.stack, "ConfigureScreen"))
         # DeckOps updates are checked and installed from Settings only. This
         # button is just the notice: shown when the startup check finds an
         # update, it opens Settings and runs that check there.
-        self._deckops_update_btn = _btn("DeckOps Update", C_TREY, size=FONT_ACTION, h=BTN_MIN_H)
-        self._deckops_update_btn.setToolTip("A DeckOps update is available: open Settings to install it")
+        self._deckops_update_btn = _btn(tr("DeckOps Update"), C_TREY, size=FONT_ACTION, h=BTN_MIN_H)
+        self._deckops_update_btn.setToolTip(tr("A DeckOps update is available: open Settings to install it"))
         self._deckops_update_btn.clicked.connect(self._open_deckops_update)
         self._deckops_update_btn.setVisible(False)
         self._toolbar_buttons = [add_btn, self._game_update_btn, self._deckops_update_btn, cfg_btn]
@@ -566,6 +657,7 @@ class ManagementScreen(QWidget):
         self._grid.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self._scroll.setWidget(inner); lay.addWidget(self._scroll, stretch=1)
         self._cards = []
+        self._last_scan_at = 0.0
         self._columns = 0
         self._card_w = 0
 
@@ -578,7 +670,7 @@ class ManagementScreen(QWidget):
         fl = QHBoxLayout(footer); fl.setContentsMargins(16,4,16,6); fl.setSpacing(12)
         self._status = _StatusLabel(FONT_BODY, C_DIM)
         fl.addWidget(self._status, 1, Qt.AlignmentFlag.AlignVCenter)
-        self._scan_again_btn = _btn("Scan Again", C_IW, size=FONT_ACTION, h=BTN_MIN_H)
+        self._scan_again_btn = _btn(tr("Scan Again"), C_IW, size=FONT_ACTION, h=BTN_MIN_H)
         self._scan_again_btn.clicked.connect(self._scan_again)
         self._scan_again_btn.setVisible(False)
         fl.addWidget(self._scan_again_btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -617,6 +709,7 @@ class ManagementScreen(QWidget):
 
     def set_installed(self, installed):
         self.installed = installed
+        self._last_scan_at = time.monotonic()
         self._rebuild()
 
     def resizeEvent(self, e):
@@ -626,7 +719,10 @@ class ManagementScreen(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
-        self._refresh()
+        # Reuse a recent scan when merely returning from Settings; explicit
+        # Scan Again / Add Games / install completion refresh it sooner.
+        if not self._cards or time.monotonic() - self._last_scan_at > 30:
+            self._refresh()
         import preflight
         preflight.start_online_probe()      # cached before Set Up, so the check can't stall the UI
         # The desktop icon skips the launcher's update prompt: say here, once
@@ -643,10 +739,10 @@ class ManagementScreen(QWidget):
         # Never overwrite a check or update the player started meanwhile
         if available and self._deckops_update_btn.isEnabled() and not self._deckops_update_status.text():
             self._deckops_update_status.setText(
-                "A DeckOps update is available. Open Settings to review and install it.")
+                tr("A DeckOps update is available. Open Settings to review and install it."))
             self._deckops_update_status.setVisible(True)
-            self._deckops_update_btn.setText("Update Available")
-            self._deckops_update_btn.setAccessibleName("Update Available")
+            self._deckops_update_btn.setText(tr("Update Available"))
+            self._deckops_update_btn.setAccessibleName(tr("Update Available"))
             self._deckops_update_btn.setVisible(True)
 
     def _scan_again(self):
@@ -654,12 +750,30 @@ class ManagementScreen(QWidget):
         self._status.setText("")
         self._refresh()
 
+    def _show_grid_message(self, text):
+        """Centered loading/error state in the Library's main area, not just the footer."""
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        msg = _lbl(text, 14, C_DIM)
+        msg.setMinimumHeight(220)
+        msg.setAccessibleName(text)
+        msg.setStyleSheet(
+            f"QLabel{{color:{C_DIM};background:{C_CARD};border:1px solid {C_LINE};"
+            "border-radius:8px;padding:24px;}")
+        self._grid.addWidget(msg, 0, 0, 1, max(1, self._columns or 2),
+                             Qt.AlignmentFlag.AlignCenter)
+        self._grid_message = msg
+
     def _refresh(self):
         if getattr(self, "_scanning", False): return
         self._scanning = True
         self._scan_again_btn.setVisible(False)
         self._game_update_btn.setEnabled(False)
-        if not self.installed: self._status.setText("Loading games...")
+        if not self.installed:
+            self._status.setText(tr("Loading games..."))
+            self._show_grid_message("Scanning for games...")
         self._scan_sigs = _Sigs()
         self._scan_sigs.done.connect(self._on_scanned)
         try:
@@ -679,6 +793,7 @@ class ManagementScreen(QWidget):
 
     def _on_scanned(self, ok):
         self._scanning = False
+        self._last_scan_at = time.monotonic()
         self._game_update_btn.setEnabled(True)
         if self._status.text() == "Loading games...": self._status.setText("")
         if ok:
@@ -688,7 +803,8 @@ class ManagementScreen(QWidget):
             # Idempotent and limited to configured games and existing text configs.
             # Not while an install, update or Settings task runs: those rewrite the
             # same game configs (Settings tasks hold the busy lock while they run).
-            if (cfg.get_setup_games() and not getattr(self, "_deadzone_running", False)
+            if (cfg.get_auto_deadzone() and cfg.get_setup_games()
+                    and not getattr(self, "_deadzone_running", False)
                     and not inhibit.busy() and not self._settings_task_running()):
                 self._deadzone_running = True
                 # This writes game configs. Hold the same busy flag as other
@@ -715,7 +831,10 @@ class ManagementScreen(QWidget):
                     inhibit.stop()
         else:
             # This message is shown on the Library itself: offer the retry here.
-            self._status.setText("Couldn't scan for games. Check that Steam is installed, then try again.")
+            self._status.setText(tr("Couldn't scan for games. Check that Steam is installed, then try again."))
+            self._show_grid_message(
+                "Couldn't scan for games. Check that Steam is installed, "
+                "then choose Scan Again.")
             self._scan_again_btn.setVisible(True)
 
     def _card_focus(self):
@@ -808,8 +927,8 @@ class ManagementScreen(QWidget):
     _GITHUB_REPO = GITHUB_REPO
 
     def _clear_update_notice(self):
-        self._deckops_update_btn.setText("DeckOps Update")
-        self._deckops_update_btn.setAccessibleName("DeckOps Update")
+        self._deckops_update_btn.setText(tr("DeckOps Update"))
+        self._deckops_update_btn.setAccessibleName(tr("DeckOps Update"))
         self._deckops_update_btn.setVisible(False)
         self._deckops_update_status.setText("")
         self._deckops_update_status.setVisible(False)
@@ -853,7 +972,7 @@ class ManagementScreen(QWidget):
         busy = inhibit.busy()
         if not busy:
             return False
-        self._status.setText(f"Wait for this to finish first: {str(busy).rstrip('.')}.")
+        self._status.setText(tr("Wait for this to finish first: {p0}.", p0=str(busy).rstrip('.')))
         return True
 
     # ── Update all games (batch) ──────────────────────────────────────────
@@ -862,7 +981,7 @@ class ManagementScreen(QWidget):
             return
         selected, extras = _update_selection(self.installed)
         if not selected:
-            self._status.setText("No configured mod-client modes found for the installed game sources.")
+            self._status.setText(tr("No configured mod-client modes found for the installed game sources."))
             return
         if not _confirm_game_update(self, selected, extras):
             return
@@ -883,7 +1002,7 @@ class ManagementScreen(QWidget):
                 "Remove Offline Mode? It removes the offline launcher, the Offline launch menu entries "
                 "and the bot match files. Steam closes while it is removed.")
         if QMessageBox.question(
-                self, "Offline Mode", text,
+                self, tr("Offline Mode"), text,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes if on else QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
@@ -904,8 +1023,8 @@ class ManagementScreen(QWidget):
         """Repair the offline launcher: its files, its prefix and its shortcut."""
         if self._busy_elsewhere():
             return
-        if QMessageBox.question(self, "Offline Mode", "Repair the offline launcher? It checks the "
-                                "files, rebuilds the prefix and re-adds the shortcut. Steam closes while it runs.") \
+        if QMessageBox.question(self, tr("Offline Mode"), tr("Repair the offline launcher? It checks the "
+                                "files, rebuilds the prefix and re-adds the shortcut. Steam closes while it runs.")) \
                 != QMessageBox.StandardButton.Yes:
             return
         def task(sigs):
@@ -978,7 +1097,7 @@ class ManagementScreen(QWidget):
         keys = _active_keys(gd)
         present_keys = [k for k in keys if k in self.installed]
         if not present_keys:
-            self._status.setText("Game files not found. Use Add Games to find them.")
+            self._status.setText(tr("Game files not found. Use Add Games to find them."))
             return False
         if keys_to_setup is None:
             # Never send working modes to the installer just because another
@@ -1013,10 +1132,10 @@ class ManagementScreen(QWidget):
                                                      if g.get("source") != "own"])
         except Exception as ex:
             _log_to_file(f"[ManagementScreen] preflight failed: {ex}")
-            self._status.setText("Could not check installation requirements. No setup was changed; try again.")
+            self._status.setText(tr("Could not check installation requirements. No setup was changed; try again."))
             return False
         if not _show_preflight(self, checks):
-            self._status.setText("Setup canceled. Existing game setup was not changed.")
+            self._status.setText(tr("Setup canceled. Existing game setup was not changed."))
             return False
 
         # Do not alter receipts or setup markers until the player has accepted
@@ -1057,9 +1176,9 @@ class ManagementScreen(QWidget):
         open_steam_install(42750)
         QMessageBox.information(
             self, gd["base"],
-            "DeckOps is adding the free MW3 Dedicated Server to your Steam account.\n\n"
+            tr("DeckOps is adding the free MW3 Dedicated Server to your Steam account.\n\n"
             "Let Steam finish the download, then close and reopen DeckOps and press "
-            "Set Up on the MW3 card."
+            "Set Up on the MW3 card.")
         )
 
     def _configure(self, gd, installed_keys):
@@ -1100,10 +1219,10 @@ class ManagementScreen(QWidget):
             sp_verify = iw5sp_needs_verify(_sp["install_dir"])
 
         dlg = QDialog(self)
-        dlg.setWindowTitle(f"{gd['base']} · Game Options")
+        dlg.setWindowTitle(tr("{p0} · Game Options", p0=gd['base']))
         dlg.resize(460, 420)
         outer = QVBoxLayout(dlg); outer.setContentsMargins(18, 16, 18, 14); outer.setSpacing(8)
-        outer.addWidget(_lbl("GAME OPTIONS", 15, C_TEXT, bold=True,
+        outer.addWidget(_lbl(tr("GAME OPTIONS"), 15, C_TEXT, bold=True,
                              align=Qt.AlignmentFlag.AlignLeft, wrap=False))
         outer.addWidget(_lbl(gd["base"], 11, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
         options = _no_focus_scroll(QScrollArea()); options.setWidgetResizable(True)
@@ -1127,24 +1246,31 @@ class ManagementScreen(QWidget):
         missing_files = [k for k in _card_modes(_active_keys(gd), self.installed)
                          if k not in self.installed]
         if missing_files and installed_keys:
-            add_action("Find Missing Modes", "Look for the missing game files through Add Games.", "find")
+            add_action(tr("Find Missing Modes"), "Look for the missing game files through Add Games.", "find")
         if has_mods_support:
-            add_action("Open Mod Folders", "Open the game's mod or custom map folder.", "mods")
+            add_action(tr("Open Mod Folders"), "Open the game's mod or custom map folder.", "mods")
         if has_mod_client:
-            add_action("Update Client", "Check and repair this game's mod client.", "update")
+            add_action(tr("Update Client"), "Check and repair this game's mod client.", "update")
         if sp_verify:
-            add_action("Verify SP Files", "Ask Steam to restore MW3 campaign files.", "verify")
+            add_action(tr("Verify SP Files"), "Ask Steam to restore MW3 campaign files.", "verify")
         actions.addWidget(_hdiv())
-        actions.addWidget(_lbl("ADVANCED · CHANGES GAME FILES", FONT_BODY, "#FF9292",
+        actions.addWidget(_lbl(tr("ADVANCED · CHANGES GAME FILES"), FONT_BODY, "#FF9292",
                                bold=True, align=Qt.AlignmentFlag.AlignLeft))
         if has_depot_dg:
             add_action(_DG_LABELS[has_depot_dg] + "...",
                        "Download an older Steam depot after reviewing disk checks.", "downgrade", True)
-        add_action("Reinstall Game...", "Set up all detected modes again after reviewing disk checks.",
+        add_action(tr("Reinstall Game..."), "Set up all detected modes again after reviewing disk checks.",
                    "reinstall", True)
+        setup_now = cfg.get_setup_games()
+        configured = [k for k in _active_keys(gd) if isinstance(setup_now.get(k), dict)]
+        if configured:
+            add_action(tr("Remove from DeckOps..."),
+                       "Stops managing this game and removes its DeckOps shortcuts and launch "
+                       "options. Game files, mods, saves and save backups are kept.",
+                       "remove", True)
         actions.addStretch()
         options.setWidget(content); outer.addWidget(options, 1)
-        cancel = _btn("Cancel", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        cancel = _btn(tr("Cancel"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         cancel.clicked.connect(dlg.reject)
         outer.addWidget(cancel)
         _chain_focus(buttons + [cancel])
@@ -1164,9 +1290,85 @@ class ManagementScreen(QWidget):
         elif selected == "verify":
             from wrapper import launch_steam
             launch_steam("steam://validate/42680")
-            self._status.setText("Steam is verifying MW3 Single Player files...")
+            self._status.setText(tr("Steam is verifying MW3 Single Player files..."))
         elif selected == "reinstall":
             self._reinstall(gd)
+        elif selected == "remove":
+            self._remove_from_deckops(gd, configured)
+
+    def _remove_from_deckops(self, gd, keys):
+        """Stop managing one game without deleting the game, mods or saves."""
+        if self._busy_elsewhere():
+            return False
+        answer = QMessageBox.question(
+            self, tr("Remove from DeckOps"),
+            tr("Remove DeckOps management for this game?\n\n"
+            "This removes its DeckOps shortcuts, launch options and launch menus, then forgets "
+            "its setup. Game files, installed mod files, saves and save backups are kept.\n\n"
+            "Steam will be closed while its settings are changed. Continue?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        keys = list(keys)
+        installed = {k: v for k, v in self.installed.items() if k in keys}
+
+        def work(sig):
+            from wrapper import clear_launch_options, kill_steam, launch_option_batch
+            from detect_games import GAMES
+            from shortcut import (SHORTCUTS, OWN_SHORTCUTS, remove_shortcut,
+                                  own_shortcut_exe)
+            setup = cfg.get_setup_games()
+            menus = cfg.load().get("launch_menus", {})
+            menus = menus if isinstance(menus, dict) else {}
+            appids = sorted({str(GAMES[k]["appid"]) for k in keys if k in GAMES})
+            sig.log.emit("Closing Steam...")
+            kill_steam(on_progress=sig.log.emit)
+            for k in keys:
+                game = installed.get(k) or {}
+                install_dir = game.get("install_dir")
+                source = (setup.get(k) or {}).get("source", "steam")
+                spec = (OWN_SHORTCUTS if source == "own" else SHORTCUTS).get(k)
+                if not spec or not install_dir:
+                    continue
+                if source == "own":
+                    try:
+                        exe_path = own_shortcut_exe(k, game)
+                    except Exception:
+                        exe_path = ""
+                else:
+                    exe_name = spec.get("exe_name") or spec.get("exe")
+                    exe_path = os.path.join(install_dir, exe_name) if exe_name else ""
+                if not exe_path:
+                    continue
+                try:
+                    remove_shortcut(spec["name"], exe_path, spec)
+                except Exception as ex:
+                    sig.log.emit(f"Shortcut cleanup skipped for {spec.get('name', k)}: {ex}")
+            try:
+                with launch_option_batch(self.steam_root):
+                    for appid in appids:
+                        clear_launch_options(self.steam_root, appid)
+            except Exception as ex:
+                sig.log.emit(f"Launch-option cleanup skipped: {ex}")
+            try:
+                from steam_appinfo import remove_launch_entries
+                for appid in appids:
+                    exes = [e.get("executable") for e in menus.get(appid, [])
+                            if isinstance(e, dict) and e.get("executable")]
+                    if exes:
+                        remove_launch_entries(self.steam_root, int(appid), exes)
+            except Exception as ex:
+                sig.log.emit(f"Launch-menu cleanup skipped: {ex}")
+            cfg.unmark_game_setup(keys)
+            sig.log.emit("Removed from DeckOps. Game files, mods, saves and backups were kept.")
+
+        us = get_screen(self.stack, "UpdateScreen")
+        us.steam_root = find_steam_root() or ""
+        us.task = ("REMOVE FROM DECKOPS", work)
+        go_to(self.stack, "UpdateScreen")
+        return True
 
     def _update(self, gd, keys):
         """Update the configured modes on this card and their shared dependants."""
@@ -1174,7 +1376,7 @@ class ManagementScreen(QWidget):
             return False
         selected, extras = _update_selection(self.installed, keys)
         if not selected:
-            self._status.setText("No configured modes found for this game's installed source.")
+            self._status.setText(tr("No configured modes found for this game's installed source."))
             return False
         if not _confirm_game_update(self, selected, extras):
             return True         # the player said no: nothing to explain
@@ -1193,13 +1395,13 @@ class ManagementScreen(QWidget):
             # the setup screen treat it that way, and _setup drops it the same way
             keys = [k for k in keys if k != "iw5mp_ds"]
         if not keys:
-            self._status.setText("Game files not found. Use Add Games to find them.")
+            self._status.setText(tr("Game files not found. Use Add Games to find them."))
             return
         if "cod4mp" in keys and self._current_cod4_client() == "cod4x":
             if QMessageBox.question(
-                self, "Switch to CoD4R",
-                "CoD4x is no longer offered. Reinstalling MW1 Multiplayer will replace "
-                "the existing CoD4x setup with CoD4R and remove its DeckOps shortcut. Continue?",
+                self, tr("Switch to CoD4R"),
+                tr("CoD4x is no longer offered. Reinstalling MW1 Multiplayer will replace "
+                "the existing CoD4x setup with CoD4R and remove its DeckOps shortcut. Continue?"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             ) != QMessageBox.StandardButton.Yes:
@@ -1240,9 +1442,11 @@ class ManagementScreen(QWidget):
         if idir and not is_downgrade_needed(game_id, idir):
             msg = QMessageBox(self)
             msg.setWindowTitle(gd["base"])
-            msg.setText(f"{game_name} already has the correct depot files.")
-            msg.addButton(QMessageBox.StandardButton.Ok)
-            force_btn = msg.addButton("Force Downgrade", QMessageBox.ButtonRole.AcceptRole)
+            msg.setText(tr("{p0} already has the correct depot files.", p0=game_name))
+            ok_btn = msg.addButton(QMessageBox.StandardButton.Ok)
+            force_btn = msg.addButton(tr("Force Downgrade"), QMessageBox.ButtonRole.AcceptRole)
+            getattr(msg, "setDefaultButton", lambda *_: None)(ok_btn)
+            getattr(ok_btn, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
             msg.exec()
             if msg.clickedButton() != force_btn:
                 return
@@ -1286,7 +1490,7 @@ class ManagementScreen(QWidget):
         def _open_folder(path):
             os.makedirs(path, exist_ok=True)
             _detached_open(["xdg-open", path])
-            self._status.setText(f"Opened: {path}")
+            self._status.setText(tr("Opened: {p0}", p0=path))
 
         def _resolve_plut_mods_dir(game_key):
             """Resolve the Plutonium mods/ folder for a game key."""
@@ -1345,7 +1549,7 @@ class ManagementScreen(QWidget):
                 plut_keys.append(k)
 
         if not client:
-            self._status.setText("No mod support for this game.")
+            self._status.setText(tr("No mod support for this game."))
             return
 
         if client in ("cod4r", "cod4x", "iw4x"):
@@ -1353,15 +1557,17 @@ class ManagementScreen(QWidget):
             game = self.installed.get(mod_key, {})
             install_dir = game.get("install_dir", "")
             if not install_dir:
-                self._status.setText("Game install directory not found.")
+                self._status.setText(tr("Game install directory not found."))
                 return
             # Two folders — ask user which one
             msg = QMessageBox(self)
-            msg.setWindowTitle("Open Mod Folder")
-            msg.setText(f"Which folder would you like to open for {gd['base']}?")
-            mods_btn = msg.addButton("Mods", QMessageBox.ButtonRole.AcceptRole)
-            usermaps_btn = msg.addButton("User Maps", QMessageBox.ButtonRole.AcceptRole)
-            msg.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            msg.setWindowTitle(tr("Open Mod Folder"))
+            msg.setText(tr("Which folder would you like to open for {p0}?", p0=gd['base']))
+            mods_btn = msg.addButton(tr("Mods"), QMessageBox.ButtonRole.AcceptRole)
+            usermaps_btn = msg.addButton(tr("User Maps"), QMessageBox.ButtonRole.AcceptRole)
+            cancel_btn = msg.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+            getattr(msg, "setDefaultButton", lambda *_: None)(cancel_btn)
+            getattr(cancel_btn, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
             msg.exec()
             clicked = msg.clickedButton()
             if clicked == mods_btn:
@@ -1371,7 +1577,7 @@ class ManagementScreen(QWidget):
 
         elif client == "plutonium":
             if not plut_keys:
-                self._status.setText("No Plutonium mod keys found.")
+                self._status.setText(tr("No Plutonium mod keys found."))
                 return
 
             # Check if multiple keys have different appids (OLED only).
@@ -1381,14 +1587,16 @@ class ManagementScreen(QWidget):
 
             if need_chooser:
                 msg = QMessageBox(self)
-                msg.setWindowTitle("Open Mod Folder")
-                msg.setText(f"Which mode's mods folder for {gd['base']}?")
+                msg.setWindowTitle(tr("Open Mod Folder"))
+                msg.setText(tr("Which mode's mods folder for {p0}?", p0=gd['base']))
                 key_buttons = []
                 for k in plut_keys:
                     label = _PLUT_MODE_LABEL.get(k, k)
                     btn = msg.addButton(label, QMessageBox.ButtonRole.AcceptRole)
                     key_buttons.append((btn, k))
-                msg.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+                cancel_btn = msg.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+                getattr(msg, "setDefaultButton", lambda *_: None)(cancel_btn)
+                getattr(cancel_btn, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
                 msg.exec()
                 clicked = msg.clickedButton()
                 for btn, k in key_buttons:
@@ -1397,7 +1605,7 @@ class ManagementScreen(QWidget):
                         if mods_path:
                             _open_folder(mods_path)
                         else:
-                            self._status.setText(f"Could not resolve mods folder for {k}.")
+                            self._status.setText(tr("Could not resolve mods folder for {p0}.", p0=k))
                         break
             else:
                 # Single prefix or LCD — open directly
@@ -1405,7 +1613,7 @@ class ManagementScreen(QWidget):
                 if mods_path:
                     _open_folder(mods_path)
                 else:
-                    self._status.setText("Could not resolve Plutonium mods folder.")
+                    self._status.setText(tr("Could not resolve Plutonium mods folder."))
 
 
 # ── SetupCompleteScreen ──────────────────────────────────────────────────────
@@ -1413,19 +1621,18 @@ class SetupCompleteScreen(QWidget):
     def __init__(self, stack):
         super().__init__(); self.stack = stack; self.screen_name = "SetupCompleteScreen"
         lay = QVBoxLayout(self); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
-        hdr, hl = _header_bar()
-        hl.addWidget(_lbl(screen_title("SetupCompleteScreen").upper(), 12, C_IW, bold=True, wrap=False))
+        hdr, hl = _header_bar(screen_title("SetupCompleteScreen"))
         lay.addWidget(hdr)
 
         banner = QWidget(); heading = QVBoxLayout(banner)
         heading.setContentsMargins(24,10,24,10); heading.setSpacing(4)
-        self._heading = _lbl("SETUP COMPLETE", 20, C_TEXT, bold=True,
+        self._heading = _lbl(tr("SETUP COMPLETE"), 20, C_TEXT, bold=True,
                              align=Qt.AlignmentFlag.AlignLeft, wrap=False)
         self._heading.setFont(font(20, True, display=True))
         heading.addWidget(self._heading)
         self._intro = _lbl(
-            "DeckOps set up controller layouts, GE-Proton and display settings. "
-            "Open Steam or return to Game Mode to play.",
+            tr("DeckOps set up controller layouts, GE-Proton and display settings. "
+            "Open Steam or return to Game Mode to play."),
             11, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         heading.addWidget(self._intro)
         lay.addWidget(banner)
@@ -1444,10 +1651,10 @@ class SetupCompleteScreen(QWidget):
 
         # ── Cloud saves ───────────────────────────────────────────────────────
         sl.addWidget(_hdiv())
-        sl.addWidget(_lbl("STEAM CLOUD SAVES", 12, C_TREY, bold=True, align=Qt.AlignmentFlag.AlignLeft))
+        sl.addWidget(_lbl(tr("STEAM CLOUD SAVES"), 12, C_TREY, bold=True, align=Qt.AlignmentFlag.AlignLeft))
         cloud_note = _lbl(
-            "If Steam asks about cloud saves, choose Keep Local. "
-            "If a game asks about Safe Mode or hardware changes, choose No.",
+            tr("If Steam asks about cloud saves, choose Keep Local. "
+            "If a game asks about Safe Mode or hardware changes, choose No."),
             11, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         _note(cloud_note, C_TREY, C_SURFACE)
         sl.addWidget(cloud_note)
@@ -1455,30 +1662,42 @@ class SetupCompleteScreen(QWidget):
 
         # ── How to start each game ────────────────────────────────────────────
         self._mw1waw_div = _hdiv()
-        self._mw1waw_hdr = _lbl("STARTING EACH GAME", 12, C_IW, bold=True, align=Qt.AlignmentFlag.AlignLeft)
+        self._mw1waw_hdr = _lbl(tr("STARTING EACH GAME"), 12, C_IW, bold=True, align=Qt.AlignmentFlag.AlignLeft)
         self._mw1waw_body = _lbl("", 11, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         _note(self._mw1waw_body, C_IW)
         sl.addWidget(self._mw1waw_div)
         sl.addWidget(self._mw1waw_hdr)
         sl.addWidget(self._mw1waw_body)
 
+        self._safety_div = _hdiv()
+        self._safety_hdr = _lbl(tr("SPECIAL OPS SAFETY"), 12, C_FAIL_TEXT, bold=True,
+                                align=Qt.AlignmentFlag.AlignLeft)
+        self._safety_body = _lbl(
+            tr("Do not play Special Ops in MW2 or MW3. The campaign clients used by DeckOps "
+            "do not fix known remote-code-execution vulnerabilities in Special Ops."),
+            11, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
+        _note(self._safety_body, C_FAIL_TEXT, C_SURFACE)
+        sl.addWidget(self._safety_div)
+        sl.addWidget(self._safety_hdr)
+        sl.addWidget(self._safety_body)
+
         # ── First launch ─────────────────────────────────────────────────────
         sl.addWidget(_hdiv())
-        sl.addWidget(_lbl("FIRST LAUNCH", 12, C_TEXT, bold=True, align=Qt.AlignmentFlag.AlignLeft))
+        sl.addWidget(_lbl(tr("FIRST LAUNCH"), 12, C_TEXT, bold=True, align=Qt.AlignmentFlag.AlignLeft))
         first_launch = _lbl(
-            "Every game takes longer to launch the first time while Proton sets things up. "
+            tr("Every game takes longer to launch the first time while Proton sets things up. "
             "It's faster after that.\n\n"
-            "Plutonium games must be launched once before Offline Mode can use them.",
+            "Plutonium games must be launched once before Offline Mode can use them."),
             11, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         _note(first_launch, C_IW)
         sl.addWidget(first_launch)
 
         # ── MW2 MP own-game first launch ──────────────────────────────────────
         self._mw2own_div = _hdiv()
-        self._mw2own_hdr = _lbl("MW2 MULTIPLAYER · NON-STEAM", 12, C_IW, bold=True, align=Qt.AlignmentFlag.AlignLeft)
+        self._mw2own_hdr = _lbl(tr("MW2 MULTIPLAYER · NON-STEAM"), 12, C_IW, bold=True, align=Qt.AlignmentFlag.AlignLeft)
         self._mw2own_body = _lbl(
-            "MW2 Multiplayer (IW4x) has to be launched twice the first time. The first "
-            "launch fails; launch it again and it works.",
+            tr("MW2 Multiplayer (IW4x) has to be launched twice the first time. The first "
+            "launch fails; launch it again and it works."),
             11, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         _note(self._mw2own_body, C_IW)
         sl.addWidget(self._mw2own_div)
@@ -1487,13 +1706,13 @@ class SetupCompleteScreen(QWidget):
 
         # ── LCD notes (LCD users only) ────────────────────────────────────────
         self._lcd_div = _hdiv()
-        self._lcd_hdr = _lbl("LCD STEAM DECK NOTES", 12, C_TREY, bold=True, align=Qt.AlignmentFlag.AlignLeft)
+        self._lcd_hdr = _lbl(tr("LCD STEAM DECK NOTES"), 12, C_TREY, bold=True, align=Qt.AlignmentFlag.AlignLeft)
         self._lcd_body = _lbl(
-            "Plutonium games on LCD can take a moment to start while a shader cache cleanup "
+            tr("Plutonium games on LCD can take a moment to start while a shader cache cleanup "
             "runs. If a game doesn't start right away, wait or try again.\n\n"
             "If Steam offers to compile Vulkan shaders before launching, skip it; LCD "
             "Plutonium games don't use them.\n\n"
-            "Quit from the game's own menu, not the Steam overlay, for a faster exit.",
+            "Quit from the game's own menu, not the Steam overlay, for a faster exit."),
             11, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         _note(self._lcd_body, C_TREY, C_SURFACE)
         sl.addWidget(self._lcd_div)
@@ -1502,19 +1721,19 @@ class SetupCompleteScreen(QWidget):
 
         # ── Restore player saves (visible only when backups exist) ────────────
         self._restore_div = _hdiv()
-        self._restore_hdr = _lbl("RESTORE PLAYER SAVES", 12, C_IW, bold=True, align=Qt.AlignmentFlag.AlignLeft)
+        self._restore_hdr = _lbl(tr("RESTORE PLAYER SAVES"), 12, C_IW, bold=True, align=Qt.AlignmentFlag.AlignLeft)
         self._restore_body = _lbl(
-            "DeckOps found backups from a previous install. "
-            "Restore your configs, stats and custom classes?",
+            tr("DeckOps found backups from a previous install. "
+            "Restore your configs, stats and custom classes?"),
             11, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         _note(self._restore_body, C_IW)
         self._restore_status = _StatusLabel(FONT_BODY, C_IW)
         self._restore_status.setVisible(False)
 
-        self._restore_btn = _btn("Restore Saves", C_IW, size=FONT_ACTION, h=BTN_MIN_H)
+        self._restore_btn = _btn(tr("Restore Saves"), C_IW, size=FONT_ACTION, h=BTN_MIN_H)
         self._restore_btn.setFixedWidth(200)
         self._restore_btn.clicked.connect(self._do_restore)
-        self._restore_skip = _btn("Skip", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self._restore_skip = _btn(tr("Skip"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self._restore_skip.setFixedWidth(120)
         self._restore_skip.clicked.connect(self._skip_restore)
 
@@ -1551,8 +1770,12 @@ class SetupCompleteScreen(QWidget):
         super().showEvent(e)
         if e.spontaneous():     # window restored, not a screen change
             return
-        self._heading.setText("SETUP COMPLETE")
+        revisit = bool(getattr(self, "_revisit", False))
+        self._revisit = False
+        self._heading.setText("FIELD GUIDE" if revisit else "SETUP COMPLETE")
         self._intro.setText(
+            "These launch notes stay here. Open Settings, then Field Guide, whenever "
+            "you need them again." if revisit else
             "DeckOps set up controller layouts, GE-Proton and display settings. "
             "Open Steam or return to Game Mode to play.")
         self._continue_btn.setText(LABELS["continue_to_library"])
@@ -1568,6 +1791,14 @@ class SetupCompleteScreen(QWidget):
         self._mw2own_div.setVisible(show_mw2own)
         self._mw2own_hdr.setVisible(show_mw2own)
         self._mw2own_body.setVisible(show_mw2own)
+        setup = cfg.get_setup_games()
+        show_safety = any(
+            isinstance(setup.get(key), dict)
+            and setup[key].get("source", "steam") == "steam"
+            for key in ("iw4sp", "iw5sp")
+        )
+        for w in (self._safety_div, self._safety_hdr, self._safety_body):
+            w.setVisible(show_safety)
         try:
             from save_backup import restore_offer_pending
             show_restore = restore_offer_pending()
@@ -1589,7 +1820,7 @@ class SetupCompleteScreen(QWidget):
             return
         busy = inhibit.busy()
         if busy:
-            self._restore_status.setText(f"Wait for this to finish first: {str(busy).rstrip('.')}.")
+            self._restore_status.setText(tr("Wait for this to finish first: {p0}.", p0=str(busy).rstrip('.')))
             self._restore_status.setVisible(True)
             return
         self._restoring = True
@@ -1600,7 +1831,7 @@ class SetupCompleteScreen(QWidget):
         self._continue_btn.setEnabled(False)
         self._restore_btn.setEnabled(False)
         self._restore_skip.setEnabled(False)
-        self._restore_status.setText("Restoring saves...")
+        self._restore_status.setText(tr("Restoring saves..."))
         self._restore_status.setVisible(True)
 
         def _run():
@@ -1698,9 +1929,7 @@ class ConfigureScreen(QWidget):
     def __init__(self, stack):
         super().__init__(); self.stack=stack; self.screen_name = "ConfigureScreen"
         lay = QVBoxLayout(self); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
-        hdr, hl = _header_bar()
-        t = _lbl(screen_title("ConfigureScreen").upper(), 16, C_TEXT, bold=True, wrap=False)
-        hl.insertSpacing(2, 20); hl.insertWidget(3, t)
+        hdr, hl = _header_bar(screen_title("ConfigureScreen"))
         back = _btn(LABELS["back"], C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); back.setFixedWidth(140)
         back.clicked.connect(self.back_action)
         self._back_btn = _a11y_id(back, "settings.back")
@@ -1766,9 +1995,24 @@ class ConfigureScreen(QWidget):
         self._check_btn = _action(mcol, "Check My Setup", self._check_setup,
                                   "Checks each game's files, GE-Proton and launch option. Changes "
                                   "nothing; Fix runs that game's Update.")
-        self._backup_btn = _action(mcol, "Back Up My Saves Now", self._backup_saves_now,
-                                   "Copies saves, stats and Plutonium mods to a folder that survives "
-                                   "an uninstall. Steam can stay open.")
+        storage_row = QHBoxLayout(); storage_row.setSpacing(8)
+        self._backup_btn = _btn(tr("Back Up Saves"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self._backup_btn.setToolTip(
+            tr("Copies saves, stats and Plutonium mods to a folder that survives an uninstall. "
+            "Steam can stay open."))
+        self._backup_btn.clicked.connect(self._backup_saves_now)
+        self._old_prefix_btn = _btn(tr("Clean Old Prefixes"), C_DARK_BTN,
+                                    size=FONT_ACTION, h=BTN_MIN_H)
+        self._old_prefix_btn.setToolTip(
+            tr("Finds leftover *.deckops_old Proton prefixes and shows their size before removing."))
+        self._old_prefix_btn.clicked.connect(self._cleanup_old_prefixes)
+        for b in (self._backup_btn, self._old_prefix_btn):
+            b.setMinimumWidth(0)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setStyleSheet(b.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
+            storage_row.addWidget(b, 1)
+        mcol.addLayout(storage_row)
+        _desc(mcol, "Backups survive uninstall. Old prefix copies show their size before removal.")
         # LCD only
         self._shader_row = QWidget()
         sr_lay = QVBoxLayout(self._shader_row); sr_lay.setContentsMargins(0,0,0,0); sr_lay.setSpacing(6)
@@ -1784,14 +2028,16 @@ class ConfigureScreen(QWidget):
 
         # ── Game tweaks ───────────────────────────────────────────────────
         self._tweaks_panel, gcol = _panel("GameTweaks", "Game tweaks")
-        self._name_note = _lbl("Player name in IW4x and Plutonium offline "
-                               "(STEAM + X opens the keyboard)", FONT_BODY, C_DIM,
+        self._name_note = _lbl(tr("Player name in IW4x and Plutonium offline "
+                               "(on Steam Deck, STEAM + X opens the keyboard)"), FONT_BODY, C_DIM,
                                align=Qt.AlignmentFlag.AlignLeft)
         gcol.addWidget(self._name_note)
         nr = QHBoxLayout(); nr.setSpacing(8)
         self._name_input = QLineEdit()
-        self._name_input.setPlaceholderText("Enter player name...")
-        self._name_input.setAccessibleName("Player name")
+        self._name_input.setAccessibleName(tr("Player name"))
+        self._name_input.setAccessibleDescription(
+            tr("Your name in IW4x and Plutonium offline. Press Enter to save it."))
+        self._name_input.setPlaceholderText(tr("Enter player name..."))
         self._name_input.setFixedHeight(BTN_MIN_H)
         self._name_input.setMaxLength(32)
         self._name_input.setFont(font(FONT_ACTION))
@@ -1801,16 +2047,24 @@ class ConfigureScreen(QWidget):
             f"QLineEdit:focus{{border:2px solid {C_FOCUS};}}"
             f"QLineEdit:disabled{{background:{C_CARD};color:{C_DIM};border-color:{C_LINE};}}"
         )
-        save_btn = _btn("Save", C_IW, size=FONT_ACTION, h=BTN_MIN_H)
+        save_btn = _btn(tr("Save"), C_IW, size=FONT_ACTION, h=BTN_MIN_H)
+        save_btn.setAccessibleName(tr("Save player name"))
         save_btn.setFixedWidth(90)
         save_btn.clicked.connect(self._save_name)
+        self._name_input.returnPressed.connect(self._save_name)
         self._save_name_btn = save_btn
         self._task_buttons.append(save_btn)
         nr.addWidget(self._name_input, stretch=1); nr.addWidget(save_btn)
         gcol.addLayout(nr)
         self._deadzone_btn = _action(gcol, "Re-apply Deadzone", self._apply_deadzone,
-                                     "Stick deadzone 0.05 min / 0.00 max, also set when the library opens. "
-                                     "Other settings are kept.")
+                                     "Stick deadzone 0.05 min / 0.00 max. Other settings are kept.")
+        self._auto_deadzone_btn = _btn(tr("Auto deadzone on Library open: ON"), C_IW,
+                                       size=FONT_ACTION, h=BTN_MIN_H)
+        self._auto_deadzone_btn.setToolTip(
+            tr("When on, DeckOps applies the deadzone defaults whenever Game Library opens. "
+            "Turn it off to keep your own values."))
+        self._auto_deadzone_btn.clicked.connect(self._toggle_auto_deadzone)
+        gcol.addWidget(self._auto_deadzone_btn)
         self._fps_btn = _action(gcol, "Apply 90 FPS / 90 FOV", self._apply_fps_fov,
                                 "Game configs of MW1, MW2/MW3 multiplayer, WaW, BO1 and BO2. "
                                 "Steam can stay open.")
@@ -1821,7 +2075,7 @@ class ConfigureScreen(QWidget):
         gcol.addSpacing(4)
         _status(gcol, "tweaks")
         gcol.addSpacing(6)
-        gcol.addWidget(_lbl("Background music", FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
+        gcol.addWidget(_lbl(tr("Background music"), FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
         mr = QHBoxLayout(); mr.setSpacing(12)
         self._music_on = _saved_music_enabled()
         music_volume = _saved_music_volume()
@@ -1834,8 +2088,8 @@ class ConfigureScreen(QWidget):
         self._music_toggle.clicked.connect(self._toggle_music)
         self._vol_slider = QSlider(Qt.Orientation.Horizontal); self._vol_slider.setRange(0,100)
         self._vol_slider.setValue(int(round(music_volume*100)))
-        self._vol_slider.setAccessibleName("Music volume")
-        self._vol_label = _lbl(f"{self._vol_slider.value()}%", FONT_BODY, C_DIM, wrap=False)
+        self._vol_slider.setAccessibleName(tr("Music volume"))
+        self._vol_label = _lbl(tr(f"{self._vol_slider.value()}%"), FONT_BODY, C_DIM, wrap=False)
         self._vol_label.setFixedWidth(44)
         self._vol_slider.valueChanged.connect(self._set_volume)
         mr.addWidget(self._music_toggle); mr.addWidget(self._vol_slider,stretch=1); mr.addWidget(self._vol_label)
@@ -1846,7 +2100,7 @@ class ConfigureScreen(QWidget):
         self._support_panel, scol = _panel("Support", "Support")
         # The one place DeckOps updates are checked and installed; the Library
         # only shows a notice that leads here.
-        self._update_btn = _a11y_id(_btn("Check for Updates", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H),
+        self._update_btn = _a11y_id(_btn(tr("Check for Updates"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H),
                                     "settings.check_updates")
         self._update_btn.setMinimumWidth(0)
         self._update_btn.clicked.connect(self._check_for_updates)
@@ -1854,10 +2108,12 @@ class ConfigureScreen(QWidget):
         self._update_status = _StatusLabel(FONT_BODY, C_DIM, auto_hide=True)
         scol.addWidget(self._update_status)
         udr = QHBoxLayout(); udr.setSpacing(8)
-        log_btn = _btn("Copy Log", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
-        view_log_btn = _btn("View Log", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        log_btn = _btn(tr("Copy Log"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        view_log_btn = _btn(tr("View Log"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         for b in (log_btn, view_log_btn):
             b.setMinimumWidth(0)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setStyleSheet(b.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
         view_log_btn.clicked.connect(self._view_log)
         udr.addWidget(log_btn, 1); udr.addWidget(view_log_btn, 1)
         scol.addSpacing(4)
@@ -1865,15 +2121,52 @@ class ConfigureScreen(QWidget):
         self._log_status = _StatusLabel(FONT_BODY, C_DIM, auto_hide=True)
         scol.addWidget(self._log_status)
         log_btn.clicked.connect(lambda: _copy_log_to_clipboard(self._log_status))
+        a11y_btn = _btn(tr("Accessibility..."), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        a11y_btn.setAccessibleName(tr("Accessibility options"))
+        a11y_btn.clicked.connect(self._open_accessibility)
+        scol.addWidget(a11y_btn)
+        self._a11y_dialog = QDialog(self)
+        self._a11y_dialog.setWindowTitle(tr("Accessibility"))
+        al = QVBoxLayout(self._a11y_dialog); al.setContentsMargins(18, 16, 18, 14); al.setSpacing(10)
+        al.addWidget(_lbl(tr("Display and motion"), 16, C_TEXT, bold=True,
+                          align=Qt.AlignmentFlag.AlignLeft))
+        self._scale_btn = _btn(tr("Text && UI size: 100%"), C_DARK_BTN,
+                               size=FONT_ACTION, h=BTN_MIN_H)
+        self._scale_btn.setToolTip(
+            tr("Scales the whole DeckOps interface for the handheld screen. "
+            "Close and reopen DeckOps to apply the new size."))
+        self._scale_btn.clicked.connect(self._cycle_ui_scale)
+        self._contrast_btn = _btn(tr("Contrast: Standard"), C_DARK_BTN,
+                                  size=FONT_ACTION, h=BTN_MIN_H)
+        self._contrast_btn.clicked.connect(self._toggle_high_contrast)
+        self._motion_btn = _btn(tr("Motion: Full"), C_DARK_BTN,
+                                size=FONT_ACTION, h=BTN_MIN_H)
+        self._motion_btn.clicked.connect(self._toggle_reduce_motion)
+        self._a11y_status = _StatusLabel(FONT_BODY, C_DIM)
+        close_a11y = _btn(tr("Close"), C_IW, size=FONT_ACTION, h=BTN_MIN_H)
+        close_a11y.clicked.connect(self._a11y_dialog.accept)
+        for w in (self._scale_btn, self._contrast_btn, self._motion_btn):
+            al.addWidget(w)
+        al.addWidget(self._a11y_status)
+        al.addWidget(close_a11y)
+        _chain_focus([self._scale_btn, self._contrast_btn, self._motion_btn, close_a11y])
+        guide_btn = _btn(tr("Field Guide"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        guide_btn.setAccessibleName(tr("Open Field Guide"))
+        guide_btn.clicked.connect(self._open_field_guide)
+        guide_row = QHBoxLayout(); guide_row.setSpacing(8)
+        guide_row.addWidget(guide_btn, 1)
+        scol.addLayout(guide_row)
         lr = QHBoxLayout(); lr.setSpacing(8)
-        discord_btn = _btn("Discord", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        discord_btn = _btn(tr("Discord"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         discord_btn.clicked.connect(lambda: self._open_url("https://discord.gg/bkSQeq5Azk"))
-        stable_btn = _btn("Stable", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        stable_btn = _btn(tr("Stable"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         stable_btn.clicked.connect(lambda: self._open_url(f"https://github.com/{GITHUB_USER}/DeckOps"))
-        nightly_btn = _btn("Nightly", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        nightly_btn = _btn(tr("Nightly"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         nightly_btn.clicked.connect(lambda: self._open_url(f"https://github.com/{GITHUB_USER}/DeckOps-Nightly"))
         for b in (discord_btn, stable_btn, nightly_btn):
             b.setMinimumWidth(0)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setStyleSheet(b.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
             lr.addWidget(b, 1)
         scol.addSpacing(4)
         scol.addLayout(lr)
@@ -1889,13 +2182,15 @@ class ConfigureScreen(QWidget):
                             "border-radius:8px;}")
         _desc(dz, "Both ask first. Your save backups are kept.")
         dr = QHBoxLayout(); dr.setSpacing(8)
-        uninstall_btn = _btn("Full Uninstall...", C_RED_BTN, size=FONT_ACTION, h=BTN_MIN_H)
-        reset_cfg_btn = _btn("Reset Config...", C_RED_BTN, size=FONT_ACTION, h=BTN_MIN_H)
-        reset_cfg_btn.setToolTip("Reset DeckOps Config: clears setup and starts the wizard again")
-        reset_cfg_btn.setAccessibleName("Reset DeckOps Config")
-        uninstall_btn.setToolTip("Removes DeckOps files, shortcuts and mod clients")
+        uninstall_btn = _btn(tr("Full Uninstall..."), C_RED_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        reset_cfg_btn = _btn(tr("Reset Config..."), C_RED_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        reset_cfg_btn.setToolTip(tr("Reset DeckOps Config: clears setup and starts the wizard again"))
+        reset_cfg_btn.setAccessibleName(tr("Reset DeckOps Config"))
+        uninstall_btn.setToolTip(tr("Removes DeckOps files, shortcuts and mod clients"))
         for b in (uninstall_btn, reset_cfg_btn):
             b.setMinimumWidth(0)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setStyleSheet(b.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
             dr.addWidget(b, 1)
             self._task_buttons.append(b)
         uninstall_btn.clicked.connect(self._confirm_uninstall)
@@ -1908,6 +2203,13 @@ class ConfigureScreen(QWidget):
         sc = QVBoxLayout(self._support_col); sc.setContentsMargins(0,0,0,0); sc.setSpacing(16)
         sc.addWidget(self._support_panel); sc.addWidget(danger); sc.addStretch()
 
+        # Long action labels must not force the two-column Settings layout wider
+        # than an 800px handheld window. Let buttons shrink and clip-free wrap
+        # via their tooltips instead of creating horizontal scrolling.
+        for panel in (self._maint_panel, self._tweaks_panel, self._support_panel, danger):
+            for button in panel.findChildren(QPushButton):
+                button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                button.setStyleSheet(button.styleSheet().replace("padding:0 18px;", "padding:0 4px;"))
         self._active_status = self._status_labels["maintenance"]
         self._settings_columns = 0
         self._settings_narrow = None
@@ -1919,8 +2221,10 @@ class ConfigureScreen(QWidget):
         _chain_focus([back] + self._focus_order_body())
 
     def _focus_order_body(self):
-        return [self._repair_btn, self._ctrl_btn, self._check_btn, self._backup_btn, self._shader_btn,
-                self._name_input, self._save_name_btn, self._deadzone_btn, self._fps_btn, self._cap_btn,
+        return [self._repair_btn, self._ctrl_btn, self._check_btn, self._backup_btn,
+                self._old_prefix_btn, self._shader_btn,
+                self._name_input, self._save_name_btn, self._deadzone_btn, self._auto_deadzone_btn,
+                self._fps_btn, self._cap_btn,
                 self._music_toggle, self._vol_slider,
                 self._update_btn] + self._support_panel.findChildren(QPushButton)[1:] + \
                self._danger_panel.findChildren(QPushButton)
@@ -1939,12 +2243,16 @@ class ConfigureScreen(QWidget):
         for b in self._task_buttons:
             b.setEnabled(enabled)
         self._name_input.setEnabled(enabled)
+        self._back_btn.setEnabled(enabled)
+        self._update_btn.setEnabled(enabled)
 
     # ── controller protocol (see ui_constants) ─────────────────────────────
     def focus_target(self):
         return next((b for b in self._task_buttons if b.isEnabled()), self._back_btn)
 
     def back_action(self):
+        if getattr(self, "_settings_running", False) or getattr(self, "_updating", False):
+            return
         go_to(self.stack, "ManagementScreen")
 
     def escape_allowed(self):
@@ -1984,9 +2292,16 @@ class ConfigureScreen(QWidget):
         _focus_first(self.focus_target())
         # Sync music toggle with the persistent control, if it changed outside Settings.
         self._sync_music_toggle()
+        self._sync_auto_deadzone()
+        self._sync_ui_scale()
+        self._sync_accessibility()
         # Refresh dynamic state
         model = cfg.get_deck_model() or "unknown"
-        source_label = "Steam & Non-Steam"
+        setup = cfg.get_setup_games()
+        sources = {e.get("source", "steam") for e in setup.values() if isinstance(e, dict)}
+        source_label = ("Not configured" if not sources else
+                        "Steam & Non-Steam" if len(sources) > 1 else
+                        "Non-Steam" if "own" in sources else "Steam")
         player = cfg.get_player_name() or "Player"
         self._name_input.setText(player if player != "Player" else "")
 
@@ -2004,6 +2319,14 @@ class ConfigureScreen(QWidget):
                     build = f.read().strip() or "dev"
             except Exception:
                 _log.debug("BUILD file read failed", exc_info=True)
+        else:
+            # Installs carry the updated commit in VERSION; show a short build id
+            # so Nightly support reports can identify it.
+            try:
+                with open(os.path.join(PROJECT_ROOT, "VERSION"), "r") as f:
+                    build = (f.read().strip() or "dev")[:8]
+            except Exception:
+                _log.debug("VERSION read failed", exc_info=True)
 
         # Device display name for about label
         if model == "steam_machine":
@@ -2025,10 +2348,102 @@ class ConfigureScreen(QWidget):
             device_display = f"Steam Deck {model.upper()}"
 
         self._about_label.setText(
-            f"Device: {device_display}  |  Source: {source_label}  |  "
-            f"Player: {player}\n"
-            f"Build: {build}"
+            tr("Device: {p0}  |  Source: {p1}  |  Player: {p2}\nBuild: {p3}", p0=device_display, p1=source_label, p2=player, p3=build)
         )
+
+    def _sync_auto_deadzone(self):
+        enabled = cfg.get_auto_deadzone()
+        text = f"Auto deadzone on Library open: {'ON' if enabled else 'OFF'}"
+        self._auto_deadzone_btn.setText(text)
+        self._auto_deadzone_btn.setAccessibleName(text)
+        self._auto_deadzone_btn.setStyleSheet(_button_style(C_IW if enabled else C_DARK_BTN))
+
+    def _cleanup_old_prefixes(self):
+        st = self._use_status("maintenance")
+        try:
+            from ge_proton import list_stale_prefix_copies, remove_stale_prefix_copies
+            sr = cfg.load().get("steam_root", "") or find_steam_root()
+            copies = list_stale_prefix_copies(sr) if sr else []
+        except Exception as ex:
+            st.setText(tr("Couldn't scan for old prefix copies: {p0}", p0=ex))
+            return
+        if not copies:
+            st.setText(tr("No old DeckOps prefix copies were found."))
+            return
+        total_mb = sum(size for _, size in copies) >> 20
+        answer = QMessageBox.question(
+            self, tr("Clean Old Prefix Copies"),
+            tr("Found {p0} old DeckOps prefix cop{p1} using {p2} MB.\n\nThese are leftovers from SD-card moves, not live game prefixes. Remove them?\n\nSaves and live Proton prefixes are not touched.", p0=len(copies), p1='y' if len(copies) == 1 else 'ies', p2=total_mb),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            st.setText(tr("Old prefix copies were kept."))
+            return
+        removed, skipped = remove_stale_prefix_copies([p for p, _ in copies])
+        from i18n import ntr
+        status = ntr("prefix.removed.one", "prefix.removed.other", removed)
+        if skipped:
+            status += tr("; {p0} could not be removed.", p0=skipped)
+        st.setText(status)
+
+    def _open_accessibility(self):
+        self._sync_ui_scale()
+        self._sync_accessibility()
+        self._a11y_status.setText("")
+        self._a11y_dialog.exec()
+
+    def _sync_accessibility(self):
+        hc = cfg.get_high_contrast()
+        rm = cfg.get_reduce_motion()
+        self._contrast_btn.setText(tr("Contrast colors: {p0}", p0='High' if hc else 'Standard'))
+        self._contrast_btn.setAccessibleName(
+            tr("High contrast colors: {p0}. Activate to change.", p0='on' if hc else 'off'))
+        self._contrast_btn.setStyleSheet(_button_style(C_IW if hc else C_DARK_BTN))
+        self._motion_btn.setText(tr("Motion: {p0}", p0='Reduced' if rm else 'Full'))
+        self._motion_btn.setAccessibleName(
+            tr("Reduced motion: {p0}. Activate to change.", p0='on' if rm else 'off'))
+        self._motion_btn.setStyleSheet(_button_style(C_IW if rm else C_DARK_BTN))
+
+    def _toggle_high_contrast(self):
+        cfg.set_high_contrast(not cfg.get_high_contrast())
+        self._sync_accessibility()
+        self._a11y_status.setText("High contrast set to " +
+                                  ("ON. Close and reopen DeckOps to apply it."
+                                   if cfg.get_high_contrast() else
+                                   "Standard. Close and reopen DeckOps to apply it."))
+
+    def _toggle_reduce_motion(self):
+        cfg.set_reduce_motion(not cfg.get_reduce_motion())
+        self._sync_accessibility()
+        self._a11y_status.setText("Reduced motion is now " +
+                                  ("ON. Animated busy dots and pulsing bars are stopped."
+                                   if cfg.get_reduce_motion() else
+                                   "OFF. Busy animations are shown again."))
+
+    def _sync_ui_scale(self):
+        scale = cfg.get_ui_scale()
+        label = f"{round(scale * 100)}%"
+        text = f"Text && UI size: {label}"
+        self._scale_btn.setText(text)
+        self._scale_btn.setAccessibleName(tr("Text and interface size: {p0}. Activate to change.", p0=label))
+        self._scale_btn.setStyleSheet(_button_style(C_IW if scale != 1.0 else C_DARK_BTN))
+
+    def _cycle_ui_scale(self):
+        next_scale = cfg.next_ui_scale(cfg.get_ui_scale())
+        cfg.set_ui_scale(next_scale)
+        self._sync_ui_scale()
+        self._a11y_status.setText(
+            tr("Text and interface size set to {p0}%. Close and reopen DeckOps to apply it.", p0=round(next_scale * 100)))
+
+    def _toggle_auto_deadzone(self):
+        cfg.set_auto_deadzone(not cfg.get_auto_deadzone())
+        self._sync_auto_deadzone()
+        st = self._use_status("tweaks")
+        st.setText("Automatic deadzone changes are now " +
+                   ("ON. The defaults are applied when Game Library opens."
+                    if cfg.get_auto_deadzone() else
+                    "OFF. The current values and Re-apply Deadzone still work."))
 
     def _sync_music_toggle(self):
         self._music_on = _saved_music_enabled()
@@ -2051,7 +2466,7 @@ class ConfigureScreen(QWidget):
             self._vol_slider.setValue(volume)
         finally:
             self._vol_slider.blockSignals(False)
-        self._vol_label.setText(f"{volume}%")
+        self._vol_label.setText(tr(f"{volume}%"))
         self._sync_music_toggle()
         self._refresh_cap_btn()
         window = self.window()
@@ -2072,7 +2487,7 @@ class ConfigureScreen(QWidget):
             window._sync_mute_button()
 
     def _set_volume(self, val):
-        self._vol_label.setText(f"{val}%")
+        self._vol_label.setText(tr(f"{val}%"))
         _set_audio_volume(val / 100.0, persist=False)
         # One save once the slider rests, not a config write per step of a drag
         timer = getattr(self, "_vol_save", None)
@@ -2104,11 +2519,11 @@ class ConfigureScreen(QWidget):
         The worker's done signal (always emitted) frees it again.
         """
         if getattr(self, "_settings_running", False):
-            self.status.setText("Please wait for the current task to finish.")
+            self.status.setText(tr("Please wait for the current task to finish."))
             return False
         busy = inhibit.busy()
         if busy:
-            self.status.setText(f"Wait for this to finish first: {str(busy).rstrip('.')}.")
+            self.status.setText(tr("Wait for this to finish first: {p0}.", p0=str(busy).rstrip('.')))
             return False
         self._settings_running = True
         # The caller's signal object was only referenced by the worker's closure, so
@@ -2156,7 +2571,7 @@ class ConfigureScreen(QWidget):
         s = _Sigs()
         if not self._settings_task(s):
             return
-        st.setText("Re-applying controller profiles...")
+        st.setText(tr("Re-applying controller profiles..."))
         s.log.connect(lambda msg: st.setText(msg))
         # The worker's own explanation, kept: the generic line below used to replace
         # it the instant `done` fired, so the real reason was never readable.
@@ -2170,7 +2585,7 @@ class ConfigureScreen(QWidget):
                 from controller_profiles import install_controller_templates, assign_controller_profiles
                 from wrapper import kill_steam, set_steam_input_enabled
                 if cfg.get_deck_model() not in ("lcd", "oled"):
-                    reason.append("This bundled layout supports Steam Deck controls only.")
+                    reason.append(tr("This bundled layout supports Steam Deck controls only."))
                     s.done.emit(False)
                     return
                 s.log.emit("Closing Steam...")
@@ -2178,8 +2593,8 @@ class ConfigureScreen(QWidget):
                 install_controller_templates(on_progress=s.log.emit)
                 if assign_controller_profiles(on_progress=s.log.emit) == 0:
                     # No Steam account, or every layout failed to write: not "applied"
-                    reason.append("No controller layout could be written (is a Steam account signed in "
-                                  "on this device?); see the log.")
+                    reason.append(tr("No controller layout could be written (is a Steam account signed in "
+                                  "on this device?); see the log."))
                     s.done.emit(False)
                     return
                 # Same root the rest of DeckOps resolves: a config without steam_root
@@ -2189,7 +2604,7 @@ class ConfigureScreen(QWidget):
                 s.done.emit(True)
                 s.log.emit("✓  Controller profiles applied. It is now safe to reopen Steam.")
             except Exception as ex:
-                reason.append(f"Failed: {ex}")
+                reason.append(tr("Failed: {p0}", p0=ex))
                 s.done.emit(False)
         self._start_task_thread(s, _run)
 
@@ -2203,7 +2618,7 @@ class ConfigureScreen(QWidget):
     def _start_shortcut_repair(self, s, errors=None, verify_cap=False):
         """Run the shared repair worker after the Settings task slot is reserved."""
         st = self.status
-        st.setText("Checking shortcuts...")
+        st.setText(tr("Checking shortcuts..."))
         s.log.connect(lambda msg: st.setText(msg))
         def _run():
             ok = False
@@ -2243,8 +2658,8 @@ class ConfigureScreen(QWidget):
         typed = self._name_input.text().strip()
         name = cfg.clean_player_name(typed)
         if not name:
-            st.setText("Please enter a name (letters, numbers and most symbols; "
-                                "not \" \\ / $ ` ; < > : | ? *).")
+            st.setText(tr("Please enter a name (letters, numbers and most symbols; "
+                                "not \" \\ / $ ` ; < > : | ? *)."))
             return
         s = _Sigs()
         if not self._settings_task(s):
@@ -2253,11 +2668,11 @@ class ConfigureScreen(QWidget):
             cfg.set_player_name(name)
         except Exception as ex:
             _log.warning("could not save player name", exc_info=True)
-            st.setText(f"✗  Could not save player name: {ex}")
+            st.setText(tr("✗  Could not save player name: {p0}", p0=ex))
             s.done.emit(False)
             return
         self._name_input.setText(name)
-        st.setText(f"Updating player name to \"{name}\"...")
+        st.setText(tr("Updating player name to \"{p0}\"...", p0=name))
         s.log.connect(lambda msg: st.setText(msg))
         def _run():
             try:
@@ -2298,13 +2713,13 @@ class ConfigureScreen(QWidget):
             self._refresh_cap_btn()
         except Exception as ex:
             s.done.emit(False)  # Release the Settings task slot even if saving failed.
-            st.setText(f"✗  Could not change FPS limit: {ex}")
+            st.setText(tr("✗  Could not change FPS limit: {p0}", p0=ex))
             return
 
         errors = []
         def _finish(ok):
             if ok:
-                st.setText("✓  FPS limit updated. Shortcuts repaired; safe to reopen Steam.")
+                st.setText(tr("✓  FPS limit updated. Shortcuts repaired; safe to reopen Steam."))
                 return
             reason = errors[0] if errors else "unknown error"
             try:
@@ -2317,11 +2732,9 @@ class ConfigureScreen(QWidget):
                     cfg.save(config)
                 self._refresh_cap_btn()
             except Exception as ex:
-                st.setText(f"✗  Shortcut repair failed ({reason}); "
-                                    f"could not restore FPS limit: {ex}")
+                st.setText(tr("✗  Shortcut repair failed ({p0}); could not restore FPS limit: {p1}", p0=reason, p1=ex))
                 return
-            st.setText(f"✗  Shortcut repair failed ({reason}). "
-                                "FPS limit restored to its previous setting.")
+            st.setText(tr("✗  Shortcut repair failed ({p0}). FPS limit restored to its previous setting.", p0=reason))
         s.done.connect(_finish)
         self._start_shortcut_repair(s, errors, verify_cap=True)
 
@@ -2330,7 +2743,7 @@ class ConfigureScreen(QWidget):
         s = _Sigs()
         if not self._settings_task(s):
             return
-        st.setText("Applying controller stick deadzones...")
+        st.setText(tr("Applying controller stick deadzones..."))
         s.log.connect(lambda msg: st.setText(msg))
         def _run():
             try:
@@ -2362,7 +2775,7 @@ class ConfigureScreen(QWidget):
         s = _Sigs()
         if not self._settings_task(s):
             return
-        st.setText("Setting 90 FPS and 90 FOV...")
+        st.setText(tr("Setting 90 FPS and 90 FOV..."))
         s.log.connect(lambda msg: st.setText(msg))
         def _run():
             try:
@@ -2393,7 +2806,7 @@ class ConfigureScreen(QWidget):
         s = _Sigs()
         if not self._settings_task(s):
             return
-        st.setText("Backing up your saves...")
+        st.setText(tr("Backing up your saves..."))
         s.log.connect(lambda msg: st.setText(msg))
         def _run():
             try:
@@ -2414,7 +2827,7 @@ class ConfigureScreen(QWidget):
         s = _Sigs()
         if not self._settings_task(s):
             return
-        st.setText("Clearing shader cache...")
+        st.setText(tr("Clearing shader cache..."))
         s.log.connect(lambda msg: st.setText(msg))
         def _run():
             try:
@@ -2445,7 +2858,7 @@ class ConfigureScreen(QWidget):
         s = _Sigs()
         if not self._settings_task(s):
             return
-        st.setText("Checking your setup...")
+        st.setText(tr("Checking your setup..."))
         self._setup_results = None
         # Looked up here: the worker must not walk the widget stack from its thread
         mgmt = get_screen(self.stack, "ManagementScreen")
@@ -2483,7 +2896,7 @@ class ConfigureScreen(QWidget):
     def _show_setup_report(self, results, installed):
         self._setup_installed = installed
         dlg = QDialog(self)
-        dlg.setWindowTitle("Check My Setup")
+        dlg.setWindowTitle(tr("Check My Setup"))
         dlg.resize(720, 480)
         vl = QVBoxLayout(dlg); vl.setContentsMargins(12,12,12,12); vl.setSpacing(8)
         bad = [r for r in results if r["problems"]]
@@ -2501,8 +2914,8 @@ class ConfigureScreen(QWidget):
             row.addWidget(_lbl(text, FONT_BODY, C_DIM if not r["problems"] else C_TREY,
                                align=Qt.AlignmentFlag.AlignLeft), stretch=1)
             if r["fixable"]:
-                fix = _btn("Fix", C_IW, size=FONT_ACTION, h=BTN_MIN_H); fix.setFixedWidth(90)
-                fix.setAccessibleName(f"Fix {r['name']}")
+                fix = _btn(tr("Fix"), C_IW, size=FONT_ACTION, h=BTN_MIN_H); fix.setFixedWidth(90)
+                fix.setAccessibleName(tr("Fix {p0}", p0=r['name']))
                 if r.get("fix") == "shortcuts":      # Repair Shortcuts, not a game's Update
                     fix.clicked.connect(lambda _c=False: (dlg.accept(), self._repair_shortcuts()))
                 else:
@@ -2513,7 +2926,7 @@ class ConfigureScreen(QWidget):
         rows.addStretch()
         scroll.setWidget(inner)
         vl.addWidget(scroll, stretch=1)
-        close = _btn("Close", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); close.setFixedWidth(130)
+        close = _btn(tr("Close"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); close.setFixedWidth(130)
         close.clicked.connect(dlg.reject)
         br = QHBoxLayout(); br.addStretch(); br.addWidget(close); br.addStretch()
         vl.addLayout(br)
@@ -2532,7 +2945,7 @@ class ConfigureScreen(QWidget):
         if not mgmt.installed:          # the Library hasn't scanned yet: use the check's scan
             mgmt.installed = dict(getattr(self, "_setup_installed", None) or {})
         if not gd or not mgmt.installed.get(key):
-            st.setText("That game could not be found; open the Game Library and try again.")
+            st.setText(tr("That game could not be found; open the Game Library and try again."))
             return
         # _update refuses (busy, or nothing it can update) on the Library's status
         # line, which is not on screen here: Fix used to do nothing and say nothing.
@@ -2550,7 +2963,7 @@ class ConfigureScreen(QWidget):
         tail = "".join(lines[-500:]) if lines else "(No log file found)"
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("Install Log")
+        dlg.setWindowTitle(tr("Install Log"))
         dlg.resize(700, 480)
         vl = QVBoxLayout(dlg); vl.setContentsMargins(12,12,12,12); vl.setSpacing(8)
         txt = QPlainTextEdit(); txt.setReadOnly(True); txt.setFont(font(10))
@@ -2565,12 +2978,12 @@ class ConfigureScreen(QWidget):
         # The confirmation shows here, in the dialog, not behind it on Settings
         copied = _StatusLabel(FONT_BODY, C_DIM)
         copied.setObjectName("viewLogStatus")
-        copy_btn = _btn("Copy to Clipboard", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        copy_btn = _btn(tr("Copy to Clipboard"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         copy_btn.clicked.connect(lambda: (
             QApplication.clipboard().setText(tail),
-            copied.setText("Log copied to clipboard."),
+            copied.setText(tr("Log copied to clipboard.")),
         ))
-        close = _btn("Close", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); close.setFixedWidth(130)
+        close = _btn(tr("Close"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); close.setFixedWidth(130)
         close.clicked.connect(dlg.reject)
         br.addWidget(copied, 1, Qt.AlignmentFlag.AlignVCenter)
         br.addWidget(copy_btn); br.addWidget(close)
@@ -2581,17 +2994,24 @@ class ConfigureScreen(QWidget):
         self._log_dialog = dlg
         dlg.exec()
 
+    def _open_field_guide(self):
+        guide = get_screen(self.stack, "SetupCompleteScreen")
+        if guide is None:
+            return
+        guide._revisit = True
+        go_to(self.stack, "SetupCompleteScreen")
+
     def _open_url(self, url):
         _detached_open(["xdg-open", url])
 
     def _confirm_uninstall(self):
         self._use_status("danger")
         reply = QMessageBox.warning(
-            self, "Full Uninstall",
-            "This removes DeckOps's files, shortcuts, controller layouts and mod client "
+            self, tr("Full Uninstall"),
+            tr("This removes DeckOps's files, shortcuts, controller layouts and mod client "
             "installs. Your Steam games are not deleted, and your save backups are kept.\n\n"
             "DeckOps will close and the uninstaller will run in a terminal window.\n\n"
-            "Continue?",
+            "Continue?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -2602,15 +3022,15 @@ class ConfigureScreen(QWidget):
         st = self._use_status("danger")
         uninstall_script = os.path.join(PROJECT_ROOT, "deckops_uninstall.sh")
         if not os.path.exists(uninstall_script):
-            st.setText("✗  Uninstall script not found.")
+            st.setText(tr("✗  Uninstall script not found."))
             return
         # quit() skips the window's "stop it part way?" question, so check here: an
         # uninstall during an install or a Steam change would cut that off mid-write
         busy = inhibit.busy()
         if busy:
-            st.setText(f"✗  Wait for this to finish first: {str(busy).rstrip('.')}.")
+            st.setText(tr("✗  Wait for this to finish first: {p0}.", p0=str(busy).rstrip('.')))
             return
-        st.setText("Launching uninstaller...")
+        st.setText(tr("Launching uninstaller..."))
         # Konsole first so the user can see progress; xterm if it isn't there. Only the
         # launch is in the try: an error from quitting (after Konsole started) used to
         # start a second uninstaller in xterm.
@@ -2623,7 +3043,7 @@ class ConfigureScreen(QWidget):
             except Exception as ex:
                 error = ex
         if error is not None:
-            st.setText(f"✗  Could not launch uninstaller: {error}")
+            st.setText(tr("✗  Could not launch uninstaller: {p0}", p0=error))
             return
         # Close DeckOps — the uninstaller will remove our files
         _kill_audio()
@@ -2645,7 +3065,7 @@ class ConfigureScreen(QWidget):
         self._checking_update = True
         self._init_update_signals()
         self._update_btn.setEnabled(False)
-        self._update_status.setText("Checking...")
+        self._update_status.setText(tr("Checking..."))
         self._update_status.setStyleSheet(f"color:{C_DIM};")
         try:
             threading.Thread(target=self._update_worker, daemon=True).start()
@@ -2660,9 +3080,9 @@ class ConfigureScreen(QWidget):
         """Slot that runs on the main thread via pyqtSignal."""
         self._checking_update = False
         kind, text = msg.split("|", 1)
-        self._update_result(text, kind == "UPDATE")
+        self._update_result(text, kind == "UPDATE", failed=kind == "FAIL")
 
-    def _update_result(self, msg, update_available):
+    def _update_result(self, msg, update_available, failed=False):
         self._update_btn.setEnabled(True)
         self._update_status.setText(msg)
         try:
@@ -2671,15 +3091,15 @@ class ConfigureScreen(QWidget):
             pass
         if update_available:
             self._update_status.setStyleSheet(f"color:{C_IW};")
-            self._update_btn.setText("Update && Restart")
-            self._update_btn.setAccessibleName("Update & Restart")
+            self._update_btn.setText(tr("Update && Restart"))
+            self._update_btn.setAccessibleName(tr("Update & Restart"))
             self._update_btn.clicked.connect(self._apply_update)
         else:
             # A failed/offline re-check must not leave the button applying an
             # update that an earlier check advertised but this one could not verify.
-            self._update_status.setStyleSheet(f"color:{C_DIM};")
-            self._update_btn.setText("Check for Updates")
-            self._update_btn.setAccessibleName("Check for Updates")
+            self._update_status.setStyleSheet(f"color:{C_FAIL_TEXT if failed else C_DIM};")
+            self._update_btn.setText(tr("Check for Updates"))
+            self._update_btn.setAccessibleName(tr("Check for Updates"))
             self._update_btn.clicked.connect(self._check_for_updates)
 
     def _apply_update(self):
@@ -2691,12 +3111,12 @@ class ConfigureScreen(QWidget):
         # shortcuts.vdf) would be killed mid-write. The uninstaller and Reset guard the same way.
         busy = inhibit.busy()
         if busy:
-            self._update_status.setText(f"Wait for this to finish first: {str(busy).rstrip('.')}.")
+            self._update_status.setText(tr("Wait for this to finish first: {p0}.", p0=str(busy).rstrip('.')))
             self._update_status.setStyleSheet(f"color:{C_TREY};")
             return
         reply = QMessageBox.question(
-            self, "Update DeckOps",
-            "DeckOps will download the update and relaunch.\n\nContinue?",
+            self, tr("Update DeckOps"),
+            tr("DeckOps will download the update and relaunch.\n\nContinue?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
@@ -2706,7 +3126,7 @@ class ConfigureScreen(QWidget):
         busy = inhibit.busy()
         if busy or getattr(self, "_updating", False):
             if busy:
-                self._update_status.setText(f"Wait for this to finish first: {str(busy).rstrip('.')}.")
+                self._update_status.setText(tr("Wait for this to finish first: {p0}.", p0=str(busy).rstrip('.')))
                 self._update_status.setStyleSheet(f"color:{C_TREY};")
             return
 
@@ -2717,17 +3137,23 @@ class ConfigureScreen(QWidget):
         inhibit.start("DeckOps is updating itself")
 
         self._update_btn.setEnabled(False)
-        self._update_btn.setText("Updating...")
-        self._update_btn.setAccessibleName("Updating")
-        self._update_status.setText("Downloading update...")
+        self._update_btn.setText(tr("Updating..."))
+        self._update_btn.setAccessibleName(tr("Updating"))
+        self._update_status.setText(tr("Downloading update..."))
         self._update_status.setStyleSheet(f"color:{C_DIM};")
 
         from qt import QProgressDialog
         pd = self._update_pd = QProgressDialog("Checking files...", None, 0, 100, self)
-        pd.setWindowTitle("Update DeckOps")
+        pd.setWindowTitle(tr("Update DeckOps"))
         pd.setWindowModality(Qt.WindowModality.ApplicationModal)
         pd.setMinimumDuration(0); pd.setAutoClose(False); pd.setAutoReset(False)
-        pd.setCancelButton(None); pd.show()
+        pd.setCancelButtonText("Cancel Download")
+        self._update_cancel = threading.Event()
+        from net import NetworkOperation
+        self._update_net_token = NetworkOperation(cancel_event=self._update_cancel,
+                                                  total_seconds=1800, stall_seconds=120)
+        pd.canceled.connect(self._cancel_update)
+        pd.show()
 
         self._apply_sig = _Sigs()
         self._apply_sig.progress.connect(lambda p, m: (pd.setValue(p), pd.setLabelText(m)))
@@ -2737,6 +3163,12 @@ class ConfigureScreen(QWidget):
         except Exception as ex:
             self._on_apply_signal(f"FAIL|Could not start DeckOps update: {ex}")
 
+    def _cancel_update(self):
+        cancel = getattr(self, "_update_cancel", None)
+        if cancel is not None and not cancel.is_set():
+            cancel.set()
+            self._update_status.setText(tr("Cancelling update download..."))
+
     def _end_update(self):
         """The update stopped without relaunching: release the busy lock."""
         if getattr(self, "_updating", False):
@@ -2745,8 +3177,11 @@ class ConfigureScreen(QWidget):
 
     def _apply_worker(self):
         from update_manifest import update_lock
+        from net import network_operation
+        token = getattr(self, "_update_net_token", None)
         try:
-            with update_lock(PROJECT_ROOT):
+            with (network_operation(token) if token is not None else nullcontext()), \
+                    update_lock(PROJECT_ROOT):
                 self._apply_worker_locked()
         except BlockingIOError:
             self._apply_sig.log.emit("FAIL|Another DeckOps update is running. Wait for it to finish and try again.")
@@ -2761,7 +3196,7 @@ class ConfigureScreen(QWidget):
 
     def _apply_worker_locked(self):
         """Download differing files, then apply them as a recoverable update."""
-        from net import download
+        from net import download, DownloadCancelled
         from steam_common import git_blob_sha
         from update_manifest import apply_update, recover_update
         install_dir = PROJECT_ROOT
@@ -2793,10 +3228,14 @@ class ConfigureScreen(QWidget):
                     min(99, int((g + sz * p / 100) * 100 / nbytes)), f"{h}\n{m}")
                 # net.download retries and rejects truncated streams; the hash check catches the rest
                 download(f"{raw}/{urllib.parse.quote(path)}", dest, on_progress=prog,
-                         label=os.path.basename(path), timeout=30, headers=_HDR)
+                         label=os.path.basename(path), timeout=30, headers=_HDR,
+                         cancel=getattr(self, "_update_cancel", None))
                 if git_blob_sha(dest) != sha:
                     raise RuntimeError(f"{path} does not match GitHub")
                 got += size
+            cancel = getattr(self, "_update_cancel", None)
+            if cancel is not None and cancel.is_set():
+                raise DownloadCancelled("Download cancelled")
             self._apply_sig.progress.emit(99, "Installing update...")
 
             # A syntax error pushed to main would otherwise brick every install on relaunch
@@ -2819,6 +3258,9 @@ class ConfigureScreen(QWidget):
             _log.info("Update applied successfully — SHA %s (%d file(s), %d removed)", remote_sha, total, len(gone))
             self._apply_sig.log.emit("RELAUNCH|Update complete! Relaunching...")
 
+        except DownloadCancelled:
+            _log.info("DeckOps update download cancelled before applying")
+            self._apply_sig.log.emit("CANCELLED|Update cancelled. Nothing was changed.")
         except Exception as ex:
             _log.error("Update failed: %s", ex)
             if os.path.isfile(os.path.join(update_dir, "transaction.json")):
@@ -2844,26 +3286,24 @@ class ConfigureScreen(QWidget):
             self._update_pd.close()
             self._end_update()
             self._update_btn.setEnabled(False)
-            QMessageBox.critical(self, "DeckOps update needs recovery",
-                f"{text}\n\nDeckOps will close to avoid using a partial update. "
-                "Open it again to retry recovery. Your data has been kept; "
-                "contact DeckOps support if it still cannot open.")
+            QMessageBox.critical(self, tr("DeckOps update needs recovery"),
+                tr("{p0}\n\nDeckOps will close to avoid using a partial update. Open it again to retry recovery. Your data has been kept; contact DeckOps support if it still cannot open.", p0=text))
             _kill_audio()
             QApplication.instance().quit()
         else:
-            # FAIL
+            # FAIL or CANCELLED
             self._update_pd.close()
             self._end_update()
             self._update_btn.setEnabled(True)
-            self._update_btn.setText("Check for Updates")
-            self._update_btn.setAccessibleName("Check for Updates")
+            self._update_btn.setText(tr("Check for Updates"))
+            self._update_btn.setAccessibleName(tr("Check for Updates"))
             try:
                 self._update_btn.clicked.disconnect()
             except TypeError:
                 pass
             self._update_btn.clicked.connect(self._check_for_updates)
             self._update_status.setText(text)
-            self._update_status.setStyleSheet(f"color:{C_TREY};")
+            self._update_status.setStyleSheet(f"color:{C_DIM if kind == 'CANCELLED' else C_TREY};")
 
     def _relaunch(self):
         """Relaunch DeckOps by exec-ing the same Python + main.py."""
@@ -2888,11 +3328,10 @@ class ConfigureScreen(QWidget):
             if pd is not None:
                 pd.close()
             self._end_update()
-            self._update_btn.setText("Restart needed")     # stays disabled: nothing left to apply
-            self._update_btn.setAccessibleName("Restart needed")
+            self._update_btn.setText(tr("Restart needed"))     # stays disabled: nothing left to apply
+            self._update_btn.setAccessibleName(tr("Restart needed"))
             self._update_status.setText(
-                f"Update installed, but DeckOps could not restart itself ({ex}). "
-                "Close DeckOps and open it again.")
+                tr("Update installed, but DeckOps could not restart itself ({p0}). Close DeckOps and open it again.", p0=ex))
             self._update_status.setStyleSheet(f"color:{C_TREY};")
 
     def _confirm_reset(self):
@@ -2901,14 +3340,14 @@ class ConfigureScreen(QWidget):
         # which would bring back half a config right after the wipe.
         busy = inhibit.busy()
         if busy:
-            st.setText(f"✗  Wait for this to finish first: {str(busy).rstrip('.')}.")
+            st.setText(tr("✗  Wait for this to finish first: {p0}.", p0=str(busy).rstrip('.')))
             return
         reply = QMessageBox.warning(
-            self, "Reset Config",
-            "This clears the DeckOps settings file (deckops.json). "
+            self, tr("Reset Config"),
+            tr("This clears the DeckOps settings file (deckops.json). "
             "DeckOps will restart and run setup again.\n\n"
             "Your game files and Steam games are not affected.\n\n"
-            "Continue?",
+            "Continue?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -2921,7 +3360,7 @@ class ConfigureScreen(QWidget):
             cfg.reset()
         except Exception as ex:
             _log.error("config reset failed", exc_info=True)
-            st.setText(f"✗  Could not reset config: {ex}")
+            st.setText(tr("✗  Could not reset config: {p0}", p0=ex))
             return
         # The screens keep what the old setup chose and found; setup starts clean
         for name in ("SetupScreen",):
@@ -2932,7 +3371,7 @@ class ConfigureScreen(QWidget):
         if library is not None:
             library.installed = {}
         self._reload_saved_settings()
-        st.setText("Config wiped. Restarting setup...")
+        st.setText(tr("Config wiped. Restarting setup..."))
         QTimer.singleShot(1500, lambda: go_to(self.stack, "BootstrapScreen"))
 
 
@@ -2955,43 +3394,44 @@ class UpdateScreen(QWidget):
         self._pending_games = []
 
         lay = QVBoxLayout(self); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
-        hdr, hl = _header_bar()
-        hl.addWidget(_lbl(screen_title("UpdateScreen").upper(), 12, C_IW, bold=True, wrap=False))
+        hdr, hl = _header_bar(screen_title("UpdateScreen"))
         lay.addWidget(hdr)
 
         content = QWidget(); body = QVBoxLayout(content)
         body.setContentsMargins(20,12,20,12); body.setSpacing(8)
-        self.title = _lbl("GAME UPDATES", 18, C_TEXT, bold=True,
+        self.title = _lbl(tr("GAME UPDATES"), 18, C_TEXT, bold=True,
                           align=Qt.AlignmentFlag.AlignLeft)
+        self.title.setVisible(False)  # header already names Game Updates
         body.addWidget(self.title)
         self.cur = _StatusLabel(FONT_ACTION, C_TEXT)
-        self.cur.setText("Preparing...")
-        self.cur.setAccessibleName("Current update status")
+        self.cur.setText(tr("Preparing..."))
+        self.cur.setAccessibleName(tr("Current update status"))
         body.addWidget(self.cur)
         self.bar = QProgressBar(); self.bar.setRange(0, 100)
-        self.bar.setTextVisible(True); self.bar.setFormat("%p% progress")
-        self.bar.setAccessibleName("Game update progress")
+        self.bar.setTextVisible(True); self.bar.setFormat(tr("%p% progress"))
+        self.bar.setAccessibleName(tr("Game update progress"))
         self.bar.setFixedHeight(22)
         body.addWidget(self.bar)
 
         # Label, copy result and button share one vertically centred row
         lr = QHBoxLayout(); lr.setSpacing(8)
         center = Qt.AlignmentFlag.AlignVCenter
-        self._log_heading = _lbl("OPERATION LOG", FONT_BODY, C_DIM, bold=True,
+        self._log_heading = _lbl(tr("OPERATION LOG"), FONT_BODY, C_DIM, bold=True,
                                  align=Qt.AlignmentFlag.AlignLeft | center, wrap=False)
         lr.addWidget(self._log_heading, 1, center)
         self._log_status = _StatusLabel(FONT_BODY, C_DIM, Qt.AlignmentFlag.AlignRight | center)
         lr.addWidget(self._log_status, 2, center)
-        log_btn = _btn("Copy Log", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        log_btn = _btn(tr("Copy Log"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         log_btn.clicked.connect(lambda: _copy_log_to_clipboard(self._log_status))
         self._copy_log_btn = log_btn
         lr.addWidget(log_btn, 0, center)
         body.addLayout(lr)
 
         self.log = QPlainTextEdit(); self.log.setReadOnly(True)
-        self.log.setFont(font(10))
+        self.log.setFont(font(FONT_BODY))
+        self.log.setMaximumBlockCount(2000)
         self.log.setMinimumHeight(100)
-        self.log.setAccessibleName("Game update and repair log")
+        self.log.setAccessibleName(tr("Game update and repair log"))
         self.log.setStyleSheet(
             f"QPlainTextEdit{{color:{C_TEXT};background:{C_CARD};border:1px solid {C_LINE};"
             "border-radius:7px;padding:8px;}"
@@ -3005,7 +3445,7 @@ class UpdateScreen(QWidget):
         self._footer = footer
         actions = QHBoxLayout(footer)
         actions.setContentsMargins(0,4,0,0); actions.setSpacing(8)
-        self.steam_btn = _btn("I've closed Plutonium", C_TREY, size=FONT_ACTION, h=BTN_MIN_H)
+        self.steam_btn = _btn(tr("I've closed Plutonium"), C_TREY, size=FONT_ACTION, h=BTN_MIN_H)
         self.steam_btn.setVisible(False)
         self.steam_btn.setMaximumWidth(280)
         self.steam_btn.clicked.connect(lambda: self._steam_closed.set())
@@ -3013,11 +3453,11 @@ class UpdateScreen(QWidget):
         self.back_btn.setMaximumWidth(260)
         self.back_btn.setVisible(False)
         self.back_btn.clicked.connect(self._go_back)
-        self.retry_btn = _btn("Retry Failed Updates", C_IW, size=FONT_ACTION, h=BTN_MIN_H)
+        self.retry_btn = _btn(tr("Retry Failed Updates"), C_IW, size=FONT_ACTION, h=BTN_MIN_H)
         self.retry_btn.setMaximumWidth(260)
         self.retry_btn.setVisible(False)
         self.retry_btn.clicked.connect(self._retry_failed)
-        self.stop_btn = _btn("Stop After Current Step", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self.stop_btn = _btn(tr("Stop After Current Step"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self.stop_btn.setVisible(False)
         self.stop_btn.clicked.connect(self._request_stop)
         actions.addStretch()
@@ -3067,20 +3507,27 @@ class UpdateScreen(QWidget):
         # Steps (and some installers) can report 100 independently. Only the
         # successful final result may make the whole update 100% complete.
         self.bar.setValue(max(self.bar.value(), min(99, max(0, percent))))
-        self.cur.setText(f"Stopping after current step — {message}" if self._stop_requested.is_set()
-                         else message)
+        bucket = self.bar.value() // 25
+        if bucket and bucket != getattr(self, "_a11y_bucket", 0):
+            self._a11y_bucket = bucket
+            _announce_progress(self.bar, self.bar.value())
+        self.cur.setText(tr("Stopping after current step - {p0}", p0=message)
+                         if self._stop_requested.is_set() else message)
 
     def _request_stop(self):
         self._stop_requested.set()
+        token = getattr(self, "_net_token", None)
+        if token is not None and hasattr(token, "cancel"):
+            token.cancel()
         self._steam_closed.set()  # also release the Plutonium confirmation wait
         self.stop_btn.setEnabled(False)
-        self.cur.setText("Stopping after the current step; completed changes will be kept...")
+        self.cur.setText(tr("Stopping safely; completed changes will be kept..."))
 
     def _wait_for_plutonium(self):
         if self._stop_requested.is_set():
             return
         self.steam_btn.setVisible(True)
-        self.cur.setText("Close the Plutonium window, then press the button below to continue.")
+        self.cur.setText(tr("Close the Plutonium window, then press the button below to continue."))
         self.cur.setStyleSheet(f"color:{C_TREY};background:transparent;")
         self._land_focus()
 
@@ -3089,14 +3536,14 @@ class UpdateScreen(QWidget):
         self._land_focus()
         if self._stop_requested.is_set():
             return
-        self.cur.setText("Checking Plutonium and finishing game updates...")
+        self.cur.setText(tr("Checking Plutonium and finishing game updates..."))
         self.cur.setStyleSheet(f"color:{C_TEXT};background:transparent;")
 
     def _ask_continue(self, text):
         """UI thread: answer a worker's Yes/No question (see _confirm)."""
         try:
             self._ask_yes = QMessageBox.question(
-                self, "Save Backup", text,
+                self, tr("Save Backup"), text,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
         finally:
@@ -3125,7 +3572,7 @@ class UpdateScreen(QWidget):
             self._s.log.emit(describe_backup(backed_up, failures))
         except Exception as ex:
             _log.error("save backup before update failed", exc_info=True)
-            failures.append("all")
+            failures.append(tr("all"))
             self._s.log.emit(f"⚠  Save backup failed: {ex}")
         if not failures:
             return True
@@ -3140,8 +3587,11 @@ class UpdateScreen(QWidget):
         return False
 
     def _append_log(self, text):
+        sb = self.log.verticalScrollBar()
+        follow = sb.value() >= sb.maximum() - 4
         self.log.appendHtml(_log_html(text))
-        self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
+        if follow:
+            sb.setValue(sb.maximum())
         _log_to_file(text)
 
     def showEvent(self, e):
@@ -3154,16 +3604,20 @@ class UpdateScreen(QWidget):
     def _start_update(self):
         if getattr(self, "_running", False):
             return
-        self.bar.setValue(0); self.bar.setFormat("%p% progress"); self.log.clear()
-        self.cur.setText("Preparing...")
+        self.bar.setValue(0); self.bar.setFormat(tr("%p% progress")); self.log.clear()
+        self.cur.setText(tr("Preparing..."))
         self.cur.setStyleSheet(f"color:{C_TEXT};background:transparent;")
         self._log_status.setText("")
         self.title.setText(self.task[0] if self.task else "GAME UPDATES")
+        self.title.setVisible(bool(self.task))
         self.steam_btn.setVisible(False); self.back_btn.setVisible(False)
         self.retry_btn.setVisible(False)
         self.stop_btn.setVisible(self.task is None)
         self.stop_btn.setEnabled(True)
         self._stop_requested.clear()
+        from net import NetworkOperation
+        self._net_token = NetworkOperation(cancel_event=self._stop_requested,
+                                           stall_seconds=90)
         self._did_work = False
         self._failed_games = []
         self._pending_games = []
@@ -3205,25 +3659,33 @@ class UpdateScreen(QWidget):
         self.back_btn.setVisible(True)
         if ok:
             self.bar.setValue(100)
-            self.bar.setFormat("%p% complete")
-            self.cur.setText("Complete. It is now safe to open Steam or return to the Game Library.")
+            self.bar.setFormat(tr("%p% complete"))
+            self.cur.setText(tr("Complete. It is now safe to open Steam or return to the Game Library."))
             self.cur.setStyleSheet(f"color:{C_IW};background:transparent;")
+            _announce(self.cur)
+            _announce_progress(self.bar, 100)
             return
-        self.bar.setFormat("%p% reached")
+        self.bar.setFormat(tr("%p% reached"))
         self.cur.setStyleSheet(f"color:{C_TREY};background:transparent;")
         self.retry_btn.setVisible(bool(self._failed_games))
         if self._cancelled:
             if not self._did_work:
-                self.cur.setText("Update cancelled before changing game files or settings.")
+                self.cur.setText(tr("Update cancelled before changing game files or settings."))
             elif self._failed_games:
-                self.cur.setText("Stopped after the current step. Completed changes were kept; retry remaining work.")
+                self.cur.setText(tr("Stopped after the current step. Completed changes were kept; retry remaining work."))
             else:
-                self.cur.setText("Stopped after the current step. Completed changes were kept.")
+                self.cur.setText(tr("Stopped after the current step. Completed changes were kept."))
         elif self._failed_games:
             names = ", ".join(dict.fromkeys(gd["base"] for _, gd, _ in self._failed_games))
-            self.cur.setText(f"Update incomplete: {names}. Retry failed modes or check the log.")
+            self.cur.setText(tr("Update incomplete: {p0}. Retry failed modes or check the log.", p0=names))
         else:
-            self.cur.setText("Update failed. Check the log, then return to the Game Library to try again.")
+            task_name = getattr(self, "_active_task", "")
+            if task_name:
+                self.cur.setText(tr("{p0} failed. Check the log, then return to the Game Library to try again.", p0=task_name.title()))
+            else:
+                self.cur.setText(tr("Update failed. Check the log, then return to the Game Library to try again."))
+        self.cur.setAccessibleName(self.cur.text())
+        _announce(self.cur)
 
     def _retry_failed(self):
         retry_games = list(self._failed_games)
@@ -3236,6 +3698,19 @@ class UpdateScreen(QWidget):
         go_to(self.stack, "ManagementScreen")
 
     def _run(self):
+        from wrapper import launch_option_batch
+        from net import network_operation
+        try:
+            token = getattr(self, "_net_token", None)
+            with (network_operation(token) if token is not None else nullcontext()), \
+                    launch_option_batch(self.steam_root):
+                self._run_with_errors()
+        except Exception as ex:
+            _log.error("update launch-option write failed: %s", ex, exc_info=True)
+            self._s.log.emit(f"Update could not save Steam launch options: {ex}")
+            self._s.done.emit(False)
+
+    def _run_with_errors(self):
         # Several steps (get_proton_path, find_all_games, get_setup_games,
         # is_plutonium_ready, ...) aren't in a try of their own. An exception
         # used to end the thread without done: no Back button, the user was
@@ -3340,6 +3815,7 @@ class UpdateScreen(QWidget):
     def _run_steps(self):
         self._lo_snapshot = None
         task, self.task = self.task, None
+        self._active_task = task[0] if task else ""
         if task:
             try:
                 task[1](self._s)
@@ -3524,7 +4000,8 @@ class UpdateScreen(QWidget):
 
         # Never erase an option without a usable snapshot. A failed game (or
         # an unfinished mode after Stop) can then recover its previous value.
-        from wrapper import clear_launch_options, snapshot_launch_options
+        from wrapper import (clear_launch_options, snapshot_launch_options,
+                             launch_option_batch)
         from detect_games import GAMES
         run_appids = {GAMES[k]["appid"] for k, _, g in self.selected
                       if k in GAMES and (g or {}).get("source") != "own"}
@@ -3533,8 +4010,9 @@ class UpdateScreen(QWidget):
         except Exception as ex:
             raise RuntimeError(f"Could not save Steam launch options; no game settings were cleared: {ex}") from ex
         try:
-            for appid in run_appids:
-                clear_launch_options(self.steam_root, appid)
+            with launch_option_batch(self.steam_root):
+                for appid in run_appids:
+                    clear_launch_options(self.steam_root, appid)
             self._s.log.emit("✓  Prepared launch options for selected games")
             self._pending_games = list(self.selected)
         except Exception:

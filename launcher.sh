@@ -93,7 +93,7 @@ repair_failed() {
 run_remote_script() {
     local name="$1" dir rc
     dir="$(mktemp -d /tmp/deckops_script_XXXXXX)" || return 1
-    if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 120 \
+    if ! curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 120 \
             -o "$dir/$name" "$GITHUB_RAW/$name"; then
         rm -rf "$dir"
         echo "DeckOps: could not download $name. Check your internet connection, or try again in an hour (GitHub may be limiting downloads)." >&2
@@ -306,11 +306,11 @@ stage_and_apply_update() {
             esac
             mkdir -p "$UPDATE_DIR/files/$(dirname "$filepath")"
             # Percent-encoded: a name with a space, #, ? or % would otherwise fail the update
-            ENCODED_PATH=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$filepath") \
+            ENCODED_PATH=$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$filepath") \
                 || { FAILED=1; break; }
             # Stall limits as for the full archive: a fixed 120 s cap failed a large
             # file (the offline launcher, music) on every slow connection.
-            if ! curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 1800 \
+            if ! curl -q -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 1800 \
                 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$REMOTE_SHA/$ENCODED_PATH" \
                 -o "$UPDATE_DIR/files/$filepath" || \
                ! python3 "$INSTALL_DIR/src/update_manifest.py" verify \
@@ -349,7 +349,7 @@ stage_and_apply_update() {
         # installed commit shipped, so files the new version dropped do not
         # linger. Without a complete list nothing is removed.
         if [[ "$PREVIOUS_SHA" =~ ^[0-9a-f]{40}$ ]] && [ -f "$APPLY_SCRIPT" ] && \
-           (set -o pipefail; curl -sf --max-time 20 \
+           (set -o pipefail; curl -q -sf --proto '=https' --proto-redir '=https' --max-time 20 \
                 "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${PREVIOUS_SHA}?recursive=1" \
                 | python3 "$APPLY_SCRIPT" tree > "$UPDATE_DIR/previous_files.txt" 2>/dev/null); then
             PREVIOUS_FILES="$UPDATE_DIR/previous_files.txt"
@@ -420,7 +420,7 @@ check_for_updates() {
     # Success is the exit status: an empty list is a valid comparison.
     if [[ "$LOCAL_SHA" =~ ^[0-9a-f]{40}$ ]] && \
        [ -f "$INSTALL_DIR/src/update_manifest.py" ]; then
-        if PARSED=$(set -o pipefail; curl -sf --max-time 15 \
+        if PARSED=$(set -o pipefail; curl -q -sf --proto '=https' --proto-redir '=https' --max-time 15 \
                 "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/compare/${LOCAL_SHA}...${REMOTE_SHA}" \
                 | python3 "$INSTALL_DIR/src/update_manifest.py" compare); then
             COMPARED=true

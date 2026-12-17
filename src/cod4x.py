@@ -661,7 +661,8 @@ def install_cod4x(game: dict, steam_root: str, proton_path: str,
 
     # ── Step 2: Download CoD4x setup.exe ─────────────────────────────────
     prog(10, "Downloading CoD4x installer...")
-    setup_dir = tempfile.mkdtemp(prefix="deckops_cod4x_")
+    setup_parent = compatdata_path if compatdata_path and os.path.isdir(compatdata_path) else None
+    setup_dir = tempfile.mkdtemp(prefix=".deckops_cod4x_", dir=setup_parent)
     setup_exe = os.path.join(setup_dir, "CoD4x_Setup.exe")
     _dl_source = "cod4x.ovh"
     try:
@@ -726,7 +727,8 @@ def install_cod4x(game: dict, steam_root: str, proton_path: str,
     env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = _compat_install
 
     try:
-        result = subprocess.run(
+        from proc import run as _run_group
+        result = _run_group(
             [
                 proton_path, "run", setup_exe,
                 "/VERYSILENT", "/SUPPRESSMSGBOXES",

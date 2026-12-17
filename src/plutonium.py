@@ -75,11 +75,11 @@ def is_windows_exe(path: str) -> bool:
 
 def fetch_bootstrapper(dest: str, prog=lambda m: None, keep_existing: bool = False):
     """
-    Download plutonium.exe to dest: the Plutonium CDN first, then the pinned
-    archive.org copy. Each download must be a real Windows exe, else it is
-    deleted and counts as a failure. keep_existing: when both downloads fail,
-    a valid exe already at dest is used instead (LCD keeps one in the Heroic
-    prefix). Raises DownloadError when there is no valid exe.
+    Download the pinned, SHA-256-verified plutonium.exe snapshot. The mutable
+    CDN copy is no longer downloaded directly: a valid-looking PE is not proof
+    that it came from Plutonium. The bootstrapper updates itself after launch.
+    keep_existing: if the verified download fails, a valid exe already at dest
+    is used instead (LCD keeps one in the Heroic prefix).
     """
     # Downloads land in a staging name and replace dest only once they are a
     # real exe: an HTML error page (HTTP 200) used to overwrite a good
@@ -93,24 +93,11 @@ def fetch_bootstrapper(dest: str, prog=lambda m: None, keep_existing: bool = Fal
 
     _discard()
     try:
-        download(PLUT_BOOTSTRAPPER_URL, staging)
-        if is_windows_exe(staging):
-            os.replace(staging, dest)
-            return dest
-        _log.warning("Plutonium CDN sent something that isn't plutonium.exe (%d bytes)",
-                     os.path.getsize(staging))
-    except Exception as ex:
-        _log.warning("Primary Plutonium download failed after 3 attempts: %s", ex)
-    prog("Falling back to archive.org mirror...")
-    # Drop the primary's file and partial or download() would resume the
-    # mirror's copy on top of it.
-    _discard()
-    try:
         download(_PLUT_ARCHIVE_FALLBACK_URL, staging, digest=_PLUT_ARCHIVE_DIGEST)
         if not is_windows_exe(staging):
-            raise IOError("archive.org copy is not a Windows executable")
+            raise IOError("pinned Plutonium copy is not a Windows executable")
         os.replace(staging, dest)
-        _log.info("Plutonium bootstrapper downloaded from archive.org fallback")
+        _log.info("Plutonium bootstrapper verified from pinned snapshot")
         return dest
     except Exception as ex2:
         _discard()
@@ -314,12 +301,18 @@ def launch_bootstrapper(proton_path: str, on_progress=None, steam_root: str = No
             os.path.dirname(proton_path)
         )
 
-    proc = subprocess.Popen(
+    from proc import popen as _popen, wait as _wait
+    proc = _popen(
         [proton_path, "run", bootstrapper],
         env=env,
         cwd=plut_dir,
     )
-    proc.wait()
+    try:
+        _wait(proc, timeout=1800)
+    except subprocess.TimeoutExpired:
+        from proc import terminate_tree
+        terminate_tree(proc)
+        raise RuntimeError("Plutonium setup did not finish within 30 minutes")
     prog(30, "Plutonium closed.")
 
 
@@ -560,10 +553,15 @@ def _write_config(plut_dir: str, game_keys: list, installed_games: dict):
             install_dir = plut_game_dir(key, install_dir, game.get("source", "steam"))
             data[path_key] = _wine_path(install_dir)
 
-    tmp = config_path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, config_path)
+    from steam_common import atomic_write
+    payload = json.dumps(data, indent=2).encode("utf-8")
+    atomic_write(config_path, payload)
+    # This file can hold Plutonium's auth token. Keep it owner-only even if an
+    # older version left it group/world-readable.
+    try:
+        os.chmod(config_path, 0o600)
+    except OSError:
+        pass
 
 
 # ── client-side menu mods ────────────────────────────────────────────────────

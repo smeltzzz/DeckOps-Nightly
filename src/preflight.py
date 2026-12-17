@@ -84,7 +84,7 @@ def _on_ac() -> bool:
 # for far longer than 5 s. The probe runs in a worker instead; the caller waits a
 # short while at most (so the worst case is a couple of seconds, not a frozen window),
 # and a recent result is reused.
-_ONLINE_WAIT = 2.0          # longest a check waits for the probe
+_ONLINE_WAIT = 0.5          # longest the UI thread waits for a background probe
 _ONLINE_FRESH = 60.0        # how long a probe result is reused
 _online_lock = threading.Lock()
 _online_result = None       # (time.monotonic(), bool) of the last finished probe

@@ -402,6 +402,19 @@ def install_iw4x_dlc(install_dir: str, on_progress=None):
                 _log.debug("size check failed", exc_info=True)
 
         _download(url, dest, None, name, timeout=120)
+        if expected_size:
+            try:
+                actual_size = os.path.getsize(dest)
+            except OSError as ex:
+                raise IOError(f"Downloaded DLC file is missing: {name}") from ex
+            if actual_size != expected_size:
+                try:
+                    os.remove(dest)
+                except OSError:
+                    pass
+                raise IOError(
+                    f"Downloaded DLC file has the wrong size: {name} "
+                    f"({actual_size} instead of {expected_size} bytes)")
         with dl_lock:
             dl_done[0] += 1
             prog(2 + int(dl_done[0] / total_files * 96),
@@ -472,6 +485,12 @@ def install_iw4x(game: dict, steam_root: str,
         launcher_url = launcher_dg = None
     dll_url, dll_dg = github_asset("iw4x/iw4x-client", "iw4x.dll", fallback=DLL_URL)
     zip_url, zip_dg = github_asset("iw4x/iw4x-rawfiles", "release.zip", fallback=ZIP_URL)
+    for label, digest in (("IW4x client", dll_dg), ("IW4x files", zip_dg),
+                          ("IW4x launcher", launcher_dg if launcher_url else "not needed")):
+        if digest is None:
+            raise RuntimeError(
+                f"Could not verify {label} (GitHub published no digest). "
+                "Nothing was changed; try again shortly.")
 
     with tempfile.TemporaryDirectory(prefix=".deckops_iw4x_", dir=install_dir) as staging:
         # ── Download iw4x.dll, release.zip, and launcher concurrently ────

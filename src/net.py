@@ -11,15 +11,20 @@ import json
 import os
 import re
 import shutil
+import socket
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from log import get_logger
 
 _log = get_logger(__name__)
+_ORIGINAL_URLOPEN = urllib.request.urlopen
 
 
 
@@ -78,9 +83,125 @@ def _detail(label: str, done: int, total: int, rate: float) -> str:
     return f"{out}  ·  {_fmt_rate(rate)}" if rate else out
 
 
+class DownloadCancelled(Exception):
+    """The caller asked to stop a download before it completed."""
+
+
+class DownloadDeadline(IOError):
+    """A network operation exceeded its absolute deadline."""
+
+
+class DownloadStalled(DownloadDeadline):
+    """No bytes arrived for longer than the stall allowance."""
+
+
+class NetworkOperation:
+    """Shared cancellation + total-deadline + stall token for downloads and DNS."""
+
+    def __init__(self, cancel_event=None, total_seconds=None, stall_seconds=90):
+        self.event = cancel_event or threading.Event()
+        self.deadline = (time.monotonic() + total_seconds) if total_seconds is not None else None
+        self.stall_seconds = stall_seconds
+        self.last_progress = time.monotonic()
+        self._lock = threading.Lock()
+
+    def cancel(self):
+        self.event.set()
+
+    def is_cancelled(self) -> bool:
+        return self.event.is_set()
+
+    def touch(self):
+        with self._lock:
+            self.last_progress = time.monotonic()
+
+    def remaining(self):
+        if self.deadline is None:
+            return None
+        return self.deadline - time.monotonic()
+
+    def stall_remaining(self):
+        if not self.stall_seconds:
+            return None
+        with self._lock:
+            return self.last_progress + self.stall_seconds - time.monotonic()
+
+    def check(self):
+        if self.is_cancelled():
+            raise DownloadCancelled("Download cancelled")
+        rem = self.remaining()
+        if rem is not None and rem <= 0:
+            raise DownloadDeadline("Download deadline exceeded")
+        if self.stall_seconds:
+            with self._lock:
+                silent = time.monotonic() - self.last_progress
+            if silent > self.stall_seconds:
+                raise DownloadStalled(
+                    f"Download stalled: no data for {int(silent)} seconds")
+
+
+_operation_token = ContextVar("network_operation", default=None)
+
+
+def current_operation_token():
+    """The active install/update token, or None outside a managed operation."""
+    return _operation_token.get()
+
+
+@contextmanager
+def network_operation(token: NetworkOperation):
+    """Make every nested net.download obey this token unless it has its own."""
+    token_obj = _operation_token.set(token)
+    try:
+        yield token
+    finally:
+        _operation_token.reset(token_obj)
+
+
+def _resolve_host(host: str, port: int, timeout: float, token=None):
+    """Bound getaddrinfo: socket timeouts do not cover DNS resolution."""
+    if token is not None:
+        token.check()
+    if timeout <= 0:
+        raise DownloadDeadline("DNS lookup deadline exceeded")
+    result = {}
+
+    def lookup():
+        try:
+            result["ok"] = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as ex:
+            result["error"] = ex
+
+    t = threading.Thread(target=lookup, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        raise DownloadDeadline(f"DNS lookup timed out for {host}")
+    if "error" in result:
+        raise result["error"]
+    return result.get("ok")
+
+
+def _download_cancel_requested(cancel, token) -> bool:
+    if token is not None:
+        token.check()
+    if cancel is None:
+        return False
+    try:
+        if hasattr(cancel, "is_set"):
+            return bool(cancel.is_set())
+        if hasattr(cancel, "is_cancelled"):
+            return bool(cancel.is_cancelled())
+        if callable(cancel):
+            return bool(cancel())
+    except Exception:
+        return False
+    return False
+
+
 def download(url: str, dest: str, on_progress=None, label: str = "",
              timeout: int = 60, headers: dict = None, digest: str = None,
-             tries: int = 3):
+             tries: int = 3, cancel=None, token: NetworkOperation = None):
     """
     Download a URL to a local file with resume, progress and retry.
 
@@ -108,6 +229,13 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
     tries       — attempts before giving up (1 for quick checks that must
                   not hold anything up, e.g. before a game launch)
     """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("downloads must use an explicit https:// URL")
+    if token is None:
+        token = _operation_token.get()
+    if token is not None:
+        token.check()
     if not digest:
         _log.debug("downloading %s with no digest to check", url)
     else:
@@ -115,6 +243,9 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
         # surface only after the whole file was fetched, on every retry.
         _validate_digest(digest)
     part = dest + ".part"
+    for _tmp in (part, part + ".meta"):
+        if os.path.islink(_tmp):
+            raise IOError(f"refusing to follow symlinked download file: {_tmp}")
     # The server's version of the file (ETag / Last-Modified) the .part was
     # started from. A resume sends it as If-Range, so a file that changed on
     # the server since ("latest" URLs) comes back whole instead of its tail
@@ -125,6 +256,8 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
     attempt = 0
     restarted = False
     while attempt < tries:
+        if _download_cancel_requested(cancel, token):
+            raise DownloadCancelled("Download cancelled")
         resume = 0
         validator = _read_validator(meta)
         if os.path.exists(part):
@@ -142,8 +275,28 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
                 if validator:
                     hdrs["If-Range"] = validator
             req = urllib.request.Request(url, headers=hdrs)
+            # Bound DNS before urlopen; the socket timeout does not cover it.
+            dns_limit = min(float(timeout or 10), 10.0)
+            if token is not None:
+                rem = token.remaining()
+                if rem is not None:
+                    dns_limit = min(dns_limit, max(0.05, rem))
+                stall = token.stall_remaining()
+                if stall is not None:
+                    dns_limit = min(dns_limit, max(0.05, stall))
+                token.touch()
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            # urllib does its own resolution; preflight it with a bounded timeout
+            # unless a test has replaced urlopen with an in-memory response.
+            if urllib.request.urlopen is _ORIGINAL_URLOPEN:
+                _resolve_host(parts.hostname, port, dns_limit, token)
+            sock_timeout = timeout
+            if token is not None:
+                for limit in (token.remaining(), token.stall_remaining()):
+                    if limit is not None:
+                        sock_timeout = min(sock_timeout, max(0.1, limit))
             try:
-                r = urllib.request.urlopen(req, timeout=timeout)
+                r = urllib.request.urlopen(req, timeout=sock_timeout)
             except urllib.error.HTTPError as ex:
                 # 416: the .part is already as long as (or longer than) the
                 # file -- a finished download that wasn't renamed, or a stale
@@ -156,6 +309,10 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
                     continue
                 raise
             with r:
+                final_url = getattr(r, "geturl", None)
+                final_url = final_url() if callable(final_url) else url
+                if urllib.parse.urlsplit(final_url or url).scheme != "https":
+                    raise IOError("refusing download redirected away from HTTPS")
                 # 206 means the range was honored. Anything else (including
                 # a plain 200) means the server sent the whole file, so the
                 # part file has to be discarded rather than appended to.
@@ -177,14 +334,44 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
                 if not resume:
                     _write_validator(meta, r.headers)
                 total  = resume + length if length else 0
+                if total:
+                    remaining = max(0, total - resume)
+                    target_dir = os.path.dirname(os.path.abspath(dest)) or "."
+                    try:
+                        free = shutil.disk_usage(target_dir).free
+                    except OSError:
+                        free = None
+                    if free is not None and remaining + 64 * 1024 * 1024 > free:
+                        _discard(part, meta)
+                        raise IOError(
+                            f"Not enough free disk space for {label or os.path.basename(dest)}. "
+                            f"Needs {_fmt_size(remaining)} plus working room; "
+                            f"{_fmt_size(free)} is free.")
                 done   = resume
                 t0     = time.monotonic()
                 last   = 0.0
-                with open(part, "ab" if resume else "wb") as f:
+                with _open_no_follow(part, append=bool(resume)) as f:
                     while True:
+                        if _download_cancel_requested(cancel, token):
+                            raise DownloadCancelled("Download cancelled")
+                        if token is not None:
+                            # Tighten the live socket timeout as the deadline nears.
+                            limit = token.remaining()
+                            stall = token.stall_remaining()
+                            for candidate in (limit, stall):
+                                if candidate is not None:
+                                    limit = candidate if limit is None else min(limit, candidate)
+                            sock = getattr(getattr(getattr(r, "fp", None), "raw", None), "_sock", None)
+                            if sock is not None and limit is not None:
+                                try:
+                                    sock.settimeout(max(0.1, limit))
+                                except OSError:
+                                    pass
                         chunk = r.read(CHUNK)
                         if not chunk:
                             break
+                        if token is not None:
+                            token.touch()
                         f.write(chunk)
                         done += len(chunk)
                         now = time.monotonic()
@@ -204,6 +391,8 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
             if on_progress:
                 on_progress(100, _detail(label, done, total or done, 0))
             return
+        except (DownloadCancelled, DownloadDeadline):
+            raise
         except Exception:
             if not os.path.exists(part):
                 _discard(meta)          # digest mismatch removed the part
@@ -212,6 +401,35 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
                 raise
             _log.debug("download retry %d for %s", attempt, url)
             time.sleep(2 ** (attempt - 1))
+
+
+def sweep_stale_temp_dirs(max_age_hours: int = 24) -> int:
+    """Best-effort removal of old DeckOps temp directories left by a crash.
+
+    Only directories we created and that have not been touched for a day are
+    removed. Live installs and resumable .part files are never touched here.
+    """
+    removed = 0
+    cutoff = time.time() - max_age_hours * 3600
+    root = tempfile.gettempdir()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return 0
+    for name in names:
+        if not name.startswith(("deckops_ge_", "deckops_cod4x_", ".deckops_ge_", ".deckops_cod4x_")):
+            continue
+        path = os.path.join(root, name)
+        try:
+            if os.path.islink(path) or not os.path.isdir(path):
+                continue
+            if os.stat(path).st_mtime >= cutoff:
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def safe_manifest_path(root: str, relative: str) -> str:
@@ -366,6 +584,17 @@ def _read_validator(meta: str):
         return None
 
 
+def _open_no_follow(path: str, append: bool = False):
+    """Open a download scratch file without following a planted symlink."""
+    if os.path.islink(path):
+        raise OSError(f"refusing to follow symlinked download file: {path}")
+    flags = os.O_WRONLY | os.O_CREAT
+    flags |= os.O_APPEND if append else os.O_TRUNC
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    return os.fdopen(fd, "ab" if append else "wb")
+
+
 def _write_validator(meta: str, resp_headers):
     """Save the response's strong ETag (else Last-Modified) for a later
     If-Range resume. Weak ETags (W/...) aren't allowed in If-Range."""
@@ -375,8 +604,9 @@ def _write_validator(meta: str, resp_headers):
         _discard(meta)
         return
     try:
-        with open(meta, "w", encoding="utf-8") as f:
-            json.dump({"if_range": value}, f)
+        payload = json.dumps({"if_range": value}).encode("utf-8")
+        with _open_no_follow(meta) as f:
+            f.write(payload)
     except OSError:
         _log.debug("could not save resume validator %s", meta, exc_info=True)
 

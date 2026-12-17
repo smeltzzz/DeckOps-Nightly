@@ -5,6 +5,7 @@ Screens: SetupScreen (Select Games, which also runs the first-run game scan
 inline), InstallScreen.
 Extracted from ui_qt.py — all hardcoded stack indices replaced with named lookups.
 """
+from i18n import tr, ntr
 
 import html, os, threading, time
 
@@ -18,23 +19,31 @@ from qt import Qt, QTimer, QStorageInfo, QUrl
 from detect_games import find_steam_root, find_all_games
 import config as cfg
 import inhibit
-from net import DownloadError
+from net import DownloadError, NetworkOperation, network_operation
 
 from ui_constants import (
-    C_BG, C_CARD, C_SURFACE, C_LINE, C_TEXT, C_IW, C_TREY, C_DIM, C_DARK_BTN, C_ACCENT,
+    C_BG, C_CARD, C_SURFACE, C_LINE, C_TEXT, C_IW, C_TREY, C_DIM, C_DARK_BTN, C_ACCENT, C_FOCUS,
     font, _btn, _button_style, _lbl, _header_bar, _log_to_file, _log_html, _copy_log_to_clipboard, _Sigs,
     ALL_GAMES, KEY_CLIENT, KEY_MODE_LABEL,
     _active_keys, _active_client,
     _show_preflight,
     go_to, get_screen,
     FONT_BODY, FONT_ACTION, BTN_MIN_H, LABELS,
-    _no_focus_scroll, _scroll_area, _chain_focus, _focus_first,
+    _no_focus_scroll, _scroll_area, _chain_focus, _focus_first, _announce, _announce_progress,
     _plain_marks, _a11y_id,
 )
 # _BaseInstallScreen has its own _mark(key, status) for result rows
 from ui_constants import _mark as _mark_html
 
 _SELECTABLE = Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+
+
+def _reduce_motion():
+    getter = getattr(cfg, "get_reduce_motion", None)
+    try:
+        return bool(getter()) if getter else False
+    except Exception:
+        return False
 
 
 def _plural(n, word):
@@ -71,7 +80,7 @@ class SetupScreen(QWidget):
 
         lay = QVBoxLayout(self); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
 
-        lay.addWidget(_header_bar()[0])
+        lay.addWidget(_header_bar("Select Games")[0])
 
         # ── Content area ───────────────────────────────────────────────
         content = QWidget()
@@ -82,7 +91,7 @@ class SetupScreen(QWidget):
         self.intro = _lbl(self._INTRO, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         intro_col.addWidget(self.intro)
         # Only while the list can actually scroll (a static hint was wrong when it couldn't)
-        self.scroll_hint = _lbl("Scroll for more games", FONT_BODY, C_DIM,
+        self.scroll_hint = _lbl(tr("Scroll for more games"), FONT_BODY, C_DIM,
                                 align=Qt.AlignmentFlag.AlignLeft, wrap=False)
         self.scroll_hint.setVisible(False)
         intro_col.addWidget(self.scroll_hint)
@@ -102,11 +111,15 @@ class SetupScreen(QWidget):
         sb = QVBoxLayout(self.scan_box); sb.setContentsMargins(0, 4, 0, 4); sb.setSpacing(8)
         self.scan_status = _lbl("", 13, C_DIM, align=Qt.AlignmentFlag.AlignLeft)
         sb.addWidget(self.scan_status)
-        self.scan_bar = QProgressBar(); self.scan_bar.setRange(0, 0)
+        self.scan_bar = QProgressBar()
+        if _reduce_motion():
+            self.scan_bar.setRange(0, 100); self.scan_bar.setValue(50)
+        else:
+            self.scan_bar.setRange(0, 0)
         self.scan_bar.setTextVisible(False); self.scan_bar.setFixedHeight(12)
-        self.scan_bar.setAccessibleName("Game scan progress")
+        self.scan_bar.setAccessibleName(tr("Game scan progress"))
         sb.addWidget(self.scan_bar)
-        self.rescan_btn = _btn("Scan Again", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self.rescan_btn = _btn(tr("Scan Again"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self.rescan_btn.clicked.connect(self._start_scan)
         rr = QHBoxLayout(); rr.addWidget(self.rescan_btn); rr.addStretch(); sb.addLayout(rr)
         sb.addStretch(1)        # keeps the scan state at the top while the list is hidden
@@ -126,11 +139,11 @@ class SetupScreen(QWidget):
         # QScrollArea otherwise forces this widget down to the viewport height,
         # compressing every game row below its minimum height under the app QSS.
         self._list.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        self._list.addWidget(_lbl("INFINITY WARD / SLEDGEHAMMER · TREYARCH", FONT_BODY, C_DIM,
+        self._list.addWidget(_lbl(tr("INFINITY WARD / SLEDGEHAMMER · TREYARCH"), FONT_BODY, C_DIM,
                                   bold=True, align=Qt.AlignmentFlag.AlignLeft))
         self._extras = QWidget(); ex = QVBoxLayout(self._extras)
         ex.setContentsMargins(0,4,0,0); ex.setSpacing(6)
-        ex.addWidget(_lbl("OPTIONAL EXTRAS", FONT_BODY, C_DIM, bold=True,
+        ex.addWidget(_lbl(tr("OPTIONAL EXTRAS"), FONT_BODY, C_DIM, bold=True,
                           align=Qt.AlignmentFlag.AlignLeft))
         self._tiles = QVBoxLayout(); self._tiles.setSpacing(6); ex.addLayout(self._tiles)
         self._list.addWidget(self._extras)
@@ -144,9 +157,9 @@ class SetupScreen(QWidget):
         back = _btn(LABELS["back"], C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self.back = back
         back.clicked.connect(self._go_back)
-        self._folder_btn = _btn("Choose Folder", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self._folder_btn = _btn(tr("Choose Folder"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self._folder_btn.clicked.connect(self._pick_folder)
-        self.inst_btn = _btn("Review and install", C_IW, size=FONT_ACTION, h=BTN_MIN_H)
+        self.inst_btn = _btn(tr("Review and install"), C_IW, size=FONT_ACTION, h=BTN_MIN_H)
         self.inst_btn.clicked.connect(self._go_install)
         brow.addWidget(back); brow.addWidget(self._folder_btn)
         brow.addWidget(self.inst_btn, stretch=1); clay.addLayout(brow)
@@ -221,7 +234,7 @@ class SetupScreen(QWidget):
         self._merged = {}
         self.intro.setText(self._INTRO)
         self.intro.setStyleSheet(f"color:{C_DIM};background:transparent;")
-        self.scan_status.setText("Scanning for Steam and games...")
+        self.scan_status.setText(tr("Scanning for Steam and games..."))
         self.scan_status.setStyleSheet(f"color:{C_DIM};background:transparent;")
         self.scan_bar.setVisible(True); self.rescan_btn.setVisible(False)
         self.scan_box.setVisible(True)
@@ -256,7 +269,9 @@ class SetupScreen(QWidget):
         modes = [k for k in installed if k in active]
         if "iw5mp" in modes and "iw5mp_ds" in modes:
             modes.remove("iw5mp_ds")        # one row: the server is covered by MP
-        return f"Found {_plural(games, 'game')} ({_plural(len(modes), 'mode')})."
+        game_text = ntr("scan.games.one", "scan.games.other", games)
+        mode_text = ntr("scan.modes.one", "scan.modes.other", len(modes))
+        return tr("scan.found_summary", p0=game_text, p1=mode_text)
 
     def _scan_problem(self, text, folder):
         self.intro.setText(self._INTRO)
@@ -301,7 +316,7 @@ class SetupScreen(QWidget):
                                    "folder, use Choose Folder.", folder=True)
             else:
                 self.scan_box.setVisible(False)
-                self.intro.setText(f"{self._found_text(installed)} {self._INTRO}")
+                self.intro.setText(tr(f"{self._found_text(installed)} {self._INTRO}"))
                 self.intro.setStyleSheet(f"color:{C_TEXT};background:transparent;")
         self._build()
         _focus_first([self.inst_btn, self.rescan_btn, self._folder_btn, self.back])
@@ -358,7 +373,7 @@ class SetupScreen(QWidget):
                          align=Qt.AlignmentFlag.AlignLeft)
             title.setAccessibleName(gd["base"])
             outer.addWidget(title)
-            outer.addWidget(_lbl(f"{source_text} · {_active_client(gd)}", FONT_BODY, C_DIM,
+            outer.addWidget(_lbl(tr(f"{source_text} · {_active_client(gd)}"), FONT_BODY, C_DIM,
                                  align=Qt.AlignmentFlag.AlignLeft))
             modes = QHBoxLayout(); modes.setSpacing(12)
             for key in keys:
@@ -375,11 +390,11 @@ class SetupScreen(QWidget):
                 cb = QCheckBox(f"{mode} · set up" if configured else mode)
                 mode_source = "Steam" if is_steam else "Non-Steam" if is_own else "Not found"
                 if configured:
-                    cb.setAccessibleName(f"{gd['base']} · {mode} · Already set up")
-                    cb.setToolTip("Already set up. Use Game Options > Reinstall Game "
-                                  "to set this mode up again.")
+                    cb.setAccessibleName(tr("{p0} · {p1} · Already set up", p0=gd['base'], p1=mode))
+                    cb.setToolTip(tr("Already set up. Use Game Options > Reinstall Game "
+                                  "to set this mode up again."))
                 else:
-                    cb.setAccessibleName(f"{gd['base']} · {mode} · {mode_source}")
+                    cb.setAccessibleName(tr(f"{gd['base']} · {mode} · {mode_source}"))
                     cb.setToolTip(cb.accessibleName())
                 cb.setFont(font(FONT_ACTION))
                 if configured:
@@ -399,8 +414,8 @@ class SetupScreen(QWidget):
         # Controllers can't hover, and disabled rows can't take focus, so the
         # tooltip on a set-up mode is never seen: say it on screen once.
         if any(not cb.isEnabled() and cb.text().endswith("· set up") for cb, _g, _s in self._checks.values()):
-            note = _lbl("Modes marked \u201cset up\u201d are done. To set one up again, use "
-                        "Game Options > Reinstall Game in the library.", FONT_BODY, C_DIM,
+            note = _lbl(tr("Modes marked \u201cset up\u201d are done. To set one up again, use "
+                        "Game Options > Reinstall Game in the library."), FONT_BODY, C_DIM,
                         align=Qt.AlignmentFlag.AlignLeft)
             note.setObjectName("setUpNote")
             self._add_row(None, note)
@@ -423,7 +438,7 @@ class SetupScreen(QWidget):
             v = QVBoxLayout(w); v.setContentsMargins(12, 10, 12, 10); v.setSpacing(2)
             cb = None
             if checked is None and not missing:
-                v.addWidget(_lbl(f"{title}: Already Installed", 12, C_DIM, bold=True, align=Qt.AlignmentFlag.AlignLeft))
+                v.addWidget(_lbl(tr("{p0}: Already Installed", p0=title), 12, C_DIM, bold=True, align=Qt.AlignmentFlag.AlignLeft))
             else:
                 cb = QCheckBox(title); cb.setFont(font(FONT_ACTION, True))
                 self._focus_list.append(cb)
@@ -433,7 +448,8 @@ class SetupScreen(QWidget):
                 cb.setStyleSheet(f"QCheckBox{{color:{C_TEXT};background:transparent;}} "
                                  f"QCheckBox:disabled{{color:{C_DIM};}}")
                 v.addWidget(cb)
-            n = _lbl(f"{note} \u00b7 {missing}" if missing else note, FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft); v.addWidget(n)
+            n = _lbl(tr("{p0} \u00b7 {p1}", p0=note, p1=missing) if missing else note,
+                     FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft); v.addWidget(n)
             if missing:
                 cb.setEnabled(False); self._tiles.addWidget(w)
                 return None
@@ -471,9 +487,9 @@ class SetupScreen(QWidget):
     def _add_mw3_free_row(self, gd):
         cw = QWidget(); row = QHBoxLayout(cw)
         row.setContentsMargins(10, 6, 10, 6)
-        row.addWidget(_lbl(f"{gd['base']} · Not found", 11, C_DIM,
+        row.addWidget(_lbl(tr("{p0} · Not found", p0=gd['base']), 11, C_DIM,
                            align=Qt.AlignmentFlag.AlignLeft), 1)
-        btn = _btn("Get Free MW3 Server", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        btn = _btn(tr("Get Free MW3 Server"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         btn.clicked.connect(self._add_mw3_ds)
         row.addWidget(btn)
         self._focus_list.append(btn)
@@ -483,11 +499,11 @@ class SetupScreen(QWidget):
         from depot_downgrade import open_steam_install
         open_steam_install(42750)
         QMessageBox.information(
-            self, "MW3 Multiplayer",
-            "DeckOps is adding the free MW3 Dedicated Server to your Steam account. "
+            self, tr("MW3 Multiplayer"),
+            tr("DeckOps is adding the free MW3 Dedicated Server to your Steam account. "
             "It includes the full multiplayer files.\n\n"
             "Let Steam finish the download, then close and reopen DeckOps. "
-            "MW3 will show up as a detected game."
+            "MW3 will show up as a detected game.")
         )
 
     @staticmethod
@@ -527,7 +543,7 @@ class SetupScreen(QWidget):
         if folder not in self._extra_paths:
             self._extra_paths.append(folder)
         self._folder_btn.setEnabled(False); self.inst_btn.setEnabled(False)
-        self.warning.setText(f"Scanning {folder}...")
+        self.warning.setText(tr("Scanning {p0}...", p0=folder))
         self.warning.setStyleSheet(f"color:{C_DIM};background:transparent;")
         self.warning.setVisible(True)
         self._scan_sigs = _Sigs()
@@ -572,7 +588,7 @@ class SetupScreen(QWidget):
     def _on_folder_scanned(self, ok):
         if not ok or self._scanned_own is None:
             self._folder_btn.setEnabled(True); self.inst_btn.setEnabled(True)
-            self.warning.setText("Couldn't scan that folder. Your list is unchanged; try again.")
+            self.warning.setText(tr("Couldn't scan that folder. Your list is unchanged; try again."))
             self.warning.setStyleSheet(f"color:{C_TREY};background:transparent;")
             self.warning.setVisible(True)
             return
@@ -589,7 +605,9 @@ class SetupScreen(QWidget):
         if added:
             self.scan_box.setVisible(False)     # a scan problem shown above is resolved
         self._build()
-        self.warning.setText(f"Found {_plural(added, 'new game')}." if added else "No new supported games in that folder.")
+        self.warning.setText(
+            ntr("scan.new_games.one", "scan.new_games.other", added) if added
+            else tr("scan.no_new_games"))
         self.warning.setStyleSheet(f"color:{C_IW if added else C_TREY};background:transparent;")
         self.warning.setVisible(True)
 
@@ -607,9 +625,9 @@ class SetupScreen(QWidget):
                 downgrade_keys=[k for k, _gd, _g in steam_selected])  # own copies are already 32-bit
         except Exception as ex:
             _log_to_file(f"[SetupScreen] preflight failed: {ex}")
-            QMessageBox.warning(self, "Preflight unavailable",
-                                "Could not check disk space and power. No games were changed. "
-                                "Please retry before installing.")
+            QMessageBox.warning(self, tr("Preflight unavailable"),
+                                tr("Could not check disk space and power. No games were changed. "
+                                "Please retry before installing."))
             return False
         return _show_preflight(self, checks)
 
@@ -618,20 +636,23 @@ class SetupScreen(QWidget):
         rows += [(key, gd, "Non-Steam") for key in own_selected for gd in ALL_GAMES
                  if key in _active_keys(gd)]
         msg = QMessageBox(self)
-        msg.setWindowTitle("Review installation")
+        msg.setWindowTitle(tr("Review installation"))
         msg.setTextFormat(Qt.TextFormat.RichText)
         games = "<br>".join(
             f"• {html.escape(gd['base'])} · {html.escape(self._mode_name(key))} "
             f"({source})" for key, gd, source in rows)
         extras = []
         if self._iw4x_dlc_cb and self._iw4x_dlc_cb.isEnabled() and self._iw4x_dlc_cb.isChecked():
-            extras.append("IW4x DLC maps (~3 GB)")
+            extras.append(tr("IW4x DLC maps (~3 GB)"))
         if self._lan_cb:
             extras.append("Plutonium Offline: " + ("on" if self._lan_cb.isChecked() else "off"))
         # The safety notes used to sit on a separate results screen before this one
         notes = ["On a handheld, plug it in. DeckOps keeps the device awake during the install.",
                  "Use a stable internet connection.",
                  "Keep the device somewhere it can cool down, not on a blanket."]
+        if any(key in ("iw4sp", "iw5sp") for key, _gd, _g in steam_selected):
+            notes.insert(0, "Do not play Special Ops in MW2 or MW3: the campaign clients do "
+                            "not fix known remote-code-execution vulnerabilities there.")
         if any(key in ("iw5mp", "iw5mp_ds") for key, _gd, _g in steam_selected):
             notes.insert(0, "MW3 multiplayer needs older game files: the download can take a long "
                             "time and needs about the game's full size free on the drive.")
@@ -641,8 +662,10 @@ class SetupScreen(QWidget):
                     "<br>".join(f"• {html.escape(n)}" for n in notes) +
                     "<br><br>Downloads and game-file changes may take time. "
                     "You can return to selection without losing your choices.")
-        start = msg.addButton("Start Installation", QMessageBox.ButtonRole.AcceptRole)
-        msg.addButton(LABELS["back_to_selection"], QMessageBox.ButtonRole.RejectRole)
+        start = msg.addButton(tr("Start Installation"), QMessageBox.ButtonRole.AcceptRole)
+        back = msg.addButton(LABELS["back_to_selection"], QMessageBox.ButtonRole.RejectRole)
+        getattr(msg, "setDefaultButton", lambda *_: None)(back)
+        getattr(back, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
         msg.exec()
         return msg.clickedButton() is start
 
@@ -661,13 +684,13 @@ class SetupScreen(QWidget):
                 steam_selected.append((key, gd, self.steam_installed[key]))
 
         if not steam_selected and not own_selected:
-            self.warning.setText("Select at least one game to continue.")
+            self.warning.setText(tr("Select at least one game to continue."))
             self.warning.setStyleSheet(f"color:{C_TREY};background:transparent;")
             self.warning.setVisible(True); return
 
         busy = inhibit.busy()
         if busy:
-            self.warning.setText(f"Wait for this to finish first: {str(busy).rstrip('.')}.")
+            self.warning.setText(tr("Wait for this to finish first: {p0}.", p0=str(busy).rstrip('.')))
             self.warning.setStyleSheet(f"color:{C_TREY};background:transparent;")
             self.warning.setVisible(True)
             return
@@ -792,14 +815,14 @@ class _BaseInstallScreen(QWidget):
 
         lay = QVBoxLayout(self); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
 
-        lay.addWidget(_header_bar()[0])
+        lay.addWidget(_header_bar("Installation")[0])
 
         content = QWidget()
         clay = QVBoxLayout(content); clay.setContentsMargins(20,10,20,12); clay.setSpacing(6)
-        self.cur = _lbl("Preparing...", 16, C_TEXT); clay.addWidget(self.cur)
+        self.cur = _lbl(tr("Preparing..."), 16, C_TEXT); clay.addWidget(self.cur)
         self.bar = QProgressBar(); self.bar.setMaximum(100); self.bar.setTextVisible(False)
-        self.bar.setAccessibleName("Installation progress")
-        self.bar.setAccessibleDescription("Progress through game installation")
+        self.bar.setAccessibleName(tr("Installation progress"))
+        self.bar.setAccessibleDescription(tr("Progress through game installation"))
         self.bar.setFixedHeight(22)
         bw = QHBoxLayout(); bw.addWidget(self.bar)
         clay.addLayout(bw)
@@ -837,35 +860,38 @@ class _BaseInstallScreen(QWidget):
         self.iw5_qr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # The QR art (image or block characters) means nothing to a screen reader
         _a11y_id(self.iw5_qr_lbl, "install.mw3_qr")
-        self.iw5_qr_lbl.setAccessibleName("Steam sign-in QR code")
+        self.iw5_qr_lbl.setAccessibleName(tr("Steam sign-in QR code"))
         self.iw5_qr_lbl.setAccessibleDescription(
-            "Scan with the Steam mobile app: Steam Guard, Approve a sign-in.")
+            tr("Scan with the Steam mobile app: Steam Guard, Approve a sign-in."))
         qr_row = QHBoxLayout()
         qr_row.addStretch(); qr_row.addWidget(self.iw5_qr_lbl); qr_row.addStretch()
         qb.addLayout(qr_row)
         self.iw5_qr_info = _lbl(
-            "Open the Steam app on your phone, tap the shield icon (Steam Guard),\n"
-            "then tap \"Approve a sign-in\". Point your camera at the QR code above.",
+            tr("Open the Steam app on your phone, tap the shield icon (Steam Guard),\n"
+            "then tap \"Approve a sign-in\". Point your camera at the QR code above."),
             FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignCenter,
         )
         qb.addWidget(self.iw5_qr_info)
-        self.qr_skip_btn = _btn("Skip MW3", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self.qr_skip_btn = _btn(tr("Skip MW3"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         _a11y_id(self.qr_skip_btn, "install.mw3_qr_skip")
-        self.qr_skip_btn.setAccessibleName("Skip MW3 and continue with the other games")
+        self.qr_skip_btn.setAccessibleName(tr("Skip MW3 and continue with the other games"))
         self.qr_skip_btn.clicked.connect(self._skip_mw3_qr)
         qs = QHBoxLayout(); qs.addStretch(); qs.addWidget(self.qr_skip_btn); qs.addStretch()
         qb.addLayout(qs)
         clay.addWidget(self.iw5_qr_box)
 
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setFont(font(FONT_BODY))
+        self.log.setMaximumBlockCount(2000)
+        self.log.setAccessibleName(tr("Installation log"))
         self.log.setStyleSheet(f"QPlainTextEdit{{color:{C_DIM};background:transparent;"
-                               "border:none;padding:10px;}")
+                               "border:2px solid transparent;border-radius:6px;padding:8px;}"
+                               f"QPlainTextEdit:focus{{border:2px solid {C_FOCUS};}}")
         self.log.setVisible(False)
         clay.addWidget(self.log, stretch=1)
 
         self.plut_warn = _lbl(
-            "Wait for Plutonium to finish downloading. Log in, close its window, "
-            "then confirm below. Do not continue while it is still open.",
+            tr("Wait for Plutonium to finish downloading. Log in, close its window, "
+            "then confirm below. Do not continue while it is still open."),
             FONT_ACTION, C_TREY, align=Qt.AlignmentFlag.AlignCenter,
         )
         self.plut_warn.setStyleSheet(
@@ -875,10 +901,10 @@ class _BaseInstallScreen(QWidget):
         self.plut_warn.setVisible(False)
         clay.addWidget(self.plut_warn)
 
-        self.plut_btn = _btn("I've closed Plutonium", C_TREY, size=13, h=52)
+        self.plut_btn = _btn(tr("I've closed Plutonium"), C_TREY, size=13, h=52)
         self.plut_btn.setVisible(False)
         self.plut_btn.clicked.connect(self._confirm_plut)
-        self.plut_skip_btn = _btn("Skip Plutonium games", C_DARK_BTN, size=FONT_ACTION, h=52)
+        self.plut_skip_btn = _btn(tr("Skip Plutonium games"), C_DARK_BTN, size=FONT_ACTION, h=52)
         self.plut_skip_btn.setVisible(False)
         self.plut_skip_btn.clicked.connect(self._skip_plut)
         pw = QHBoxLayout(); pw.setSpacing(8); pw.addStretch()
@@ -894,20 +920,20 @@ class _BaseInstallScreen(QWidget):
         self.dg_cmd.setWordWrap(True)
         self.dg_cmd.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.dg_cmd.setTextInteractionFlags(_SELECTABLE)
-        self.dg_cmd.setAccessibleName("Steam Console command")
+        self.dg_cmd.setAccessibleName(tr("Steam Console command"))
         self.dg_cmd.setStyleSheet(
             f"font-family: monospace; font-size:{FONT_ACTION}pt; color:{C_TEXT};"
             f"background:{C_SURFACE};border:1px solid {C_LINE};border-radius:8px;padding:8px 12px;")
         self.dg_cmd.setVisible(False)
         clay.addWidget(self.dg_cmd)
-        self.dg_copy_btn = _btn("Copy command", C_DARK_BTN, size=FONT_ACTION, h=52)
+        self.dg_copy_btn = _btn(tr("Copy command"), C_DARK_BTN, size=FONT_ACTION, h=52)
         self.dg_copy_btn.setVisible(False)
         self.dg_copy_btn.clicked.connect(self._copy_dg_cmd)
-        self.iw5_dg_btn = _btn("Download complete, continue", C_IW, size=13, h=52)
+        self.iw5_dg_btn = _btn(tr("Download complete, continue"), C_IW, size=13, h=52)
         self.iw5_dg_btn.setVisible(False)
         self.iw5_dg_btn.clicked.connect(self._confirm_iw5_dg)
-        self.dg_skip_btn = _btn("Skip MW3", C_DARK_BTN, size=FONT_ACTION, h=52)
-        self.dg_skip_btn.setAccessibleName("Skip MW3 and continue with the other games")
+        self.dg_skip_btn = _btn(tr("Skip MW3"), C_DARK_BTN, size=FONT_ACTION, h=52)
+        self.dg_skip_btn.setAccessibleName(tr("Skip MW3 and continue with the other games"))
         self.dg_skip_btn.setVisible(False)
         self.dg_skip_btn.clicked.connect(self._skip_mw3_manual)
         dw = QHBoxLayout(); dw.setSpacing(8); dw.addStretch()
@@ -928,17 +954,23 @@ class _BaseInstallScreen(QWidget):
         clay.addWidget(self.summary_scroll, 1)
 
         self._log_status = _lbl("", FONT_BODY, C_DIM, wrap=False)
-        self.details_btn = _btn("Show details", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self.details_btn = _btn(tr("Show details"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
         self.details_btn.setMinimumWidth(150)
         self.details_btn.clicked.connect(self._toggle_details)
-        log_btn = _btn("Copy Log", C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); log_btn.setMinimumWidth(130)
+        log_btn = _btn(tr("Copy Log"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H); log_btn.setMinimumWidth(130)
         log_btn.clicked.connect(lambda: _copy_log_to_clipboard(self._log_status))
         self.copy_log_btn = log_btn
+        self.stop_btn = _btn(tr("Stop"), C_DARK_BTN, size=FONT_ACTION, h=BTN_MIN_H)
+        self.stop_btn.setAccessibleName(tr("Stop after the current download"))
+        self.stop_btn.setToolTip(tr("Stop after the current download; completed work is kept."))
+        self.stop_btn.clicked.connect(self._cancel_install)
+        self.stop_btn.setVisible(False)
         lr = QHBoxLayout(); lr.setSpacing(8); lr.addStretch()
-        lr.addWidget(self.details_btn); lr.addWidget(log_btn); lr.addWidget(self._log_status); lr.addStretch()
+        lr.addWidget(self.details_btn); lr.addWidget(log_btn)
+        lr.addWidget(self.stop_btn); lr.addWidget(self._log_status); lr.addStretch()
         clay.addLayout(lr)
 
-        self.retry_btn = _btn("Retry Failed", C_IW, size=13, h=52)
+        self.retry_btn = _btn(tr("Retry Failed"), C_IW, size=13, h=52)
         self.retry_btn.setVisible(False)
         self.retry_btn.clicked.connect(self._retry_failed)
 
@@ -951,7 +983,7 @@ class _BaseInstallScreen(QWidget):
         lay.addWidget(content, stretch=1)
         _chain_focus([self.qr_skip_btn, self.plut_btn, self.plut_skip_btn, self.dg_copy_btn,
                       self.iw5_dg_btn, self.dg_skip_btn, self.details_btn, self.copy_log_btn,
-                      self.cont_btn, self.retry_btn])
+                      self.stop_btn, self.cont_btn, self.retry_btn])
 
         self._s = _Sigs()
         self._s.progress.connect(self._on_progress)
@@ -1036,11 +1068,11 @@ class _BaseInstallScreen(QWidget):
             elif i == cur_i:
                 rows.append(row("NOW", C_ACCENT, label, C_TEXT, bold=True))
                 if self._last_log:
-                    rows.append(f'<tr><td></td><td style="padding:0 0 4px 0;color:{C_DIM}">'
-                                f'{html.escape(self._last_log[:160])}</td></tr>')
+                    rows.append(tr(f'<tr><td></td><td style="padding:0 0 4px 0;color:{C_DIM}">'
+                                f'{html.escape(self._last_log[:160])}</td></tr>'))
             else:
                 rows.append(row("NEXT", C_DIM, label, C_DIM))
-        self.steps.setText(f'<table cellspacing="0">{"".join(rows)}</table>')
+        self.steps.setText(tr(f'<table cellspacing="0">{"".join(rows)}</table>'))
 
     def _on_progress(self, p, m):
         p = int(p)
@@ -1052,6 +1084,10 @@ class _BaseInstallScreen(QWidget):
         # that reports its own 0-100 must not rewind the bar.
         self._last_pct = min(max(p, self._last_pct), 100)
         self.bar.setValue(self._last_pct)
+        bucket = self._last_pct // 25
+        if bucket and bucket != getattr(self, "_a11y_bucket", 0):
+            self._a11y_bucket = bucket
+            _announce_progress(self.bar, self._last_pct)
         if m:
             m = _plain_marks(m)
             if pulsing:
@@ -1069,8 +1105,7 @@ class _BaseInstallScreen(QWidget):
         el = int(time.time() - self._t0)
         i = min(max(self._phase_i, 0), len(self._plan) - 1)
         self.stat.setText(
-            f"Step {i + 1} of {len(self._plan)}  \u00b7  {self._plan[i][1]}"
-            f"  \u00b7  {el // 60}:{el % 60:02d} elapsed")
+            tr("Step {p0} of {p1}  ·  {p2}  ·  {p3}:{p4} elapsed", p0=i + 1, p1=len(self._plan), p2=self._plan[i][1], p3=el // 60, p4=format(el % 60, '02d')))
 
     # Install phases. The pipeline varies with the selection, so the bar's
     # bands are built from the phases that will actually run. Weights are
@@ -1110,14 +1145,19 @@ class _BaseInstallScreen(QWidget):
         self._pulse_msg   = _plain_marks(base_msg)
         self._pulse_count = 0
         self.detail.setText(""); self.detail.setVisible(False)
-        # Busy bar until (unless) the step reports a real percentage
-        self.bar.setRange(0, 0)
-        self._pulse_timer.start(500)
+        # Busy bar until (unless) the step reports a real percentage.
+        # Reduced motion uses a static half bar and no dot animation.
+        if _reduce_motion():
+            self.bar.setRange(0, 100); self.bar.setValue(50)
+            self._pulse_timer.stop()
+        else:
+            self.bar.setRange(0, 0)
+            self._pulse_timer.start(500)
         self._do_pulse()
 
     def _do_pulse(self):
-        dots = "." * (self._pulse_count % 4)
-        self.cur.setText(f"{self._pulse_msg}{dots}")
+        dots = "" if _reduce_motion() else "." * (self._pulse_count % 4)
+        self.cur.setText(tr(f"{self._pulse_msg}{dots}"))
         self._pulse_count += 1
 
     def _stop_pulse(self):
@@ -1154,12 +1194,15 @@ class _BaseInstallScreen(QWidget):
     def _show_iw5_dg_wait(self, cmd, step_label):
         # The worker is waiting for the Continue button this shows: a failure here
         # must still end up showing it (with the command in view), never hang.
-        copied = True
+        copied = False
         try:
-            from depot_downgrade import copy_to_clipboard
-            # False (not an exception) when neither wl-copy nor xclip took it;
-            # the screen must then show the command instead of saying "copied"
-            copied = copy_to_clipboard(cmd) is not False
+            app = QApplication.instance()
+            if app is not None:
+                app.clipboard().setText(cmd)
+                copied = True
+            else:
+                from depot_downgrade import copy_to_clipboard
+                copied = copy_to_clipboard(cmd) is not False
         except Exception as ex:
             copied = False
             _log_to_file(f"[InstallScreen] could not copy the Steam console command: {ex}")
@@ -1211,11 +1254,12 @@ class _BaseInstallScreen(QWidget):
         if app is not None and cmd:
             app.clipboard().setText(cmd)
             ok = True
-        try:
-            from depot_downgrade import copy_to_clipboard
-            ok = (copy_to_clipboard(cmd) is not False) or ok
-        except Exception as ex:
-            _log_to_file(f"[InstallScreen] could not copy the Steam console command: {ex}")
+        elif cmd:
+            try:
+                from depot_downgrade import copy_to_clipboard
+                ok = copy_to_clipboard(cmd) is not False
+            except Exception as ex:
+                _log_to_file(f"[InstallScreen] could not copy the Steam console command: {ex}")
         self.manual_step.setText(
             "Command copied. Paste it into the Steam Console, wait for the download to finish, "
             "then continue." if ok else
@@ -1232,7 +1276,7 @@ class _BaseInstallScreen(QWidget):
         self._dg_skip = True
         self.qr_skip_btn.setEnabled(False)
         self._hide_iw5_qr()
-        self.cur.setText("Skipping MW3: stopping the download...")
+        self.cur.setText(tr("Skipping MW3: stopping the download..."))
         self._append_log("Skipping MW3: stopping DepotDownloader...")
 
     def _show_iw5_qr(self, qr_text):
@@ -1270,17 +1314,15 @@ class _BaseInstallScreen(QWidget):
         try:
             _games = self._dg_game_title or "selected games"
             msg = QMessageBox(self)
-            msg.setWindowTitle("Depot Downgrade")
+            msg.setWindowTitle(tr("Depot Downgrade"))
             msg.setText(
-                f"These games need older depot files so the community clients work:\n\n"
-                f"  {_games}\n\n"
-                "This downloads several GB per game (free space was checked). "
-                "One QR scan covers all the games above.\n\n"
-                "How do you want to sign in for the download?"
+                tr("These games need older depot files so the community clients work:\n\n  {p0}\n\nThis downloads several GB per game (free space was checked). One QR scan covers all the games above.\n\nHow do you want to sign in for the download?", p0=_games)
             )
-            qr_btn = msg.addButton("QR Code Scan (recommended)", QMessageBox.ButtonRole.AcceptRole)
-            manual_btn = msg.addButton("Steam Console (manual)", QMessageBox.ButtonRole.AcceptRole)
-            msg.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            qr_btn = msg.addButton(tr("QR Code Scan (recommended)"), QMessageBox.ButtonRole.AcceptRole)
+            manual_btn = msg.addButton(tr("Steam Console (manual)"), QMessageBox.ButtonRole.AcceptRole)
+            cancel_btn = msg.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+            getattr(msg, "setDefaultButton", lambda *_: None)(cancel_btn)
+            getattr(cancel_btn, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
             msg.exec()
             clicked = msg.clickedButton()
             if clicked == qr_btn:
@@ -1297,16 +1339,17 @@ class _BaseInstallScreen(QWidget):
         self._iw5_trim_accept = False
         try:
             msg = QMessageBox(self)
-            msg.setWindowTitle("MW3 Install")
+            msg.setWindowTitle(tr("MW3 Install"))
             msg.setText(
-                "Trim your MW3 install?\n\n"
+                tr("Trim your MW3 install?\n\n"
                 "This removes duplicate 64-bit files that the 32-bit downgrade already "
                 "replaces, saving about 5-6 GB.\n\n"
                 "Only choose this if you won't play the MW3 campaign through Steam. "
-                "(Steam's Verify Integrity restores the files.)"
+                "(Steam's Verify Integrity restores the files.)")
             )
-            trim_btn = msg.addButton("Trim Install", QMessageBox.ButtonRole.AcceptRole)
-            msg.addButton("Keep Both", QMessageBox.ButtonRole.RejectRole)
+            trim_btn = msg.addButton(tr("Trim Install"), QMessageBox.ButtonRole.AcceptRole)
+            keep_btn = msg.addButton(tr("Keep Both"), QMessageBox.ButtonRole.RejectRole)
+            getattr(msg, "setDefaultButton", lambda *_: None)(keep_btn)
             msg.exec()
             self._iw5_trim_accept = msg.clickedButton() == trim_btn
         except Exception as ex:
@@ -1318,21 +1361,23 @@ class _BaseInstallScreen(QWidget):
     def _ask_iw5_verify(self):
         try:
             msg = QMessageBox(self)
-            msg.setWindowTitle("MW3 Single Player")
+            msg.setWindowTitle(tr("MW3 Single Player"))
             msg.setText(
-                "The MW3 campaign needs a quick file check.\n\n"
+                tr("The MW3 campaign needs a quick file check.\n\n"
                 "An older DeckOps version replaced its exe with a 32-bit copy that won't "
                 "launch through Steam. Steam's Verify Integrity restores the original.\n\n"
-                "Multiplayer is not affected."
+                "Multiplayer is not affected.")
             )
-            verify_btn = msg.addButton("Verify MW3 Now", QMessageBox.ButtonRole.AcceptRole)
-            msg.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+            verify_btn = msg.addButton(tr("Verify MW3 Now"), QMessageBox.ButtonRole.AcceptRole)
+            later_btn = msg.addButton(tr("Later"), QMessageBox.ButtonRole.RejectRole)
+            getattr(msg, "setDefaultButton", lambda *_: None)(later_btn)
+            getattr(later_btn, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
             msg.exec()
             verify = msg.clickedButton() == verify_btn
         except Exception as ex:
             _log_to_file(f"[InstallScreen] MW3 verify dialog failed: {ex}")
-            self._note("The MW3 verification prompt could not open. Verify MW3's files in Steam "
-                       "before playing the campaign.")
+            self._note(tr("The MW3 verification prompt could not open. Verify MW3's files in Steam "
+                       "before playing the campaign."))
             self._render_summary()
             return
         if verify:
@@ -1341,8 +1386,8 @@ class _BaseInstallScreen(QWidget):
                 launch_steam("steam://validate/42680")
             except Exception as ex:
                 _log_to_file(f"[InstallScreen] could not open Steam verification: {ex}")
-                self._note("Steam verification could not open. Verify MW3's files in Steam "
-                           "before playing the campaign.")
+                self._note(tr("Steam verification could not open. Verify MW3's files in Steam "
+                           "before playing the campaign."))
                 self._render_summary()
 
     def _maybe_trim_iw5(self, game_id, install_dir):
@@ -1682,8 +1727,8 @@ class _BaseInstallScreen(QWidget):
                         f'What to do: {html.escape(todo)}</span>')
             rows.append(txt)
         for note in getattr(self, "_notes", ()):
-            rows.append(f'{_mark_html("warn")}&nbsp;&nbsp;'
-                        f'<span style="color:{C_TREY}">{html.escape(_plain_marks(note)[:160])}</span>')
+            rows.append(tr(f'{_mark_html("warn")}&nbsp;&nbsp;'
+                        f'<span style="color:{C_TREY}">{html.escape(_plain_marks(note)[:160])}</span>'))
         self.summary.setText("<br>".join(rows))
         self.summary.setVisible(True)
         self.summary_scroll.setVisible(True)
@@ -1718,17 +1763,19 @@ class _BaseInstallScreen(QWidget):
         self._retry_dl_choice = "skip"
         try:
             msg = QMessageBox(self)
-            msg.setWindowTitle(f"{label} — Download Failed")
+            msg.setWindowTitle(tr("{p0} — Download Failed", p0=label))
             msg.setTextFormat(Qt.TextFormat.RichText)
             msg.setText(
-                f"<b>{html.escape(label)}</b> download failed after multiple attempts.<br><br>"
+                tr(f"<b>{html.escape(label)}</b> download failed after multiple attempts.<br><br>"
                 f"{html.escape(error_msg)}<br><br>"
                 "Retry now, download the file yourself, or skip this game. "
-                "A skipped game will appear in the final results and can be retried."
+                "A skipped game will appear in the final results and can be retried.")
             )
-            retry_btn = msg.addButton("Retry", QMessageBox.ButtonRole.AcceptRole)
-            manual_btn = msg.addButton("Download Manually", QMessageBox.ButtonRole.ActionRole)
-            msg.addButton("Skip", QMessageBox.ButtonRole.RejectRole)
+            retry_btn = msg.addButton(tr("Retry"), QMessageBox.ButtonRole.AcceptRole)
+            manual_btn = msg.addButton(tr("Download Manually"), QMessageBox.ButtonRole.ActionRole)
+            skip_btn = msg.addButton(tr("Skip"), QMessageBox.ButtonRole.RejectRole)
+            getattr(msg, "setDefaultButton", lambda *_: None)(skip_btn)
+            getattr(skip_btn, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
             msg.exec()
             clicked = msg.clickedButton()
             if clicked == retry_btn:
@@ -1757,20 +1804,22 @@ class _BaseInstallScreen(QWidget):
             dest_path = os.path.join(dest_folder, filename)
 
             msg = QMessageBox(self)
-            msg.setWindowTitle(f"{label} — Download Failed")
+            msg.setWindowTitle(tr("{p0} — Download Failed", p0=label))
             msg.setTextFormat(Qt.TextFormat.RichText)
             msg.setText(
-                f"<b>{html.escape(label)}</b> could not be downloaded automatically.<br><br>"
+                tr(f"<b>{html.escape(label)}</b> could not be downloaded automatically.<br><br>"
                 f'Download it manually here:<br>'
                 f'<a href="{html.escape(url, quote=True)}">{html.escape(url)}</a><br><br>'
                 f'Then place <b>{html.escape(filename)}</b> in:<br>'
                 f'<code>{html.escape(dest_folder)}</code><br><br>'
                 f'Click <b>Open Folder</b> to open the destination, then '
-                f'<b>I\'ve Placed It</b> when the file is in place.'
+                f'<b>I\'ve Placed It</b> when the file is in place.')
             )
-            open_btn = msg.addButton("Open Folder", QMessageBox.ButtonRole.ActionRole)
-            done_btn = msg.addButton("I've Placed It", QMessageBox.ButtonRole.AcceptRole)
-            msg.addButton("Skip", QMessageBox.ButtonRole.RejectRole)
+            open_btn = msg.addButton(tr("Open Folder"), QMessageBox.ButtonRole.ActionRole)
+            done_btn = msg.addButton(tr("I've Placed It"), QMessageBox.ButtonRole.AcceptRole)
+            skip_btn = msg.addButton(tr("Skip"), QMessageBox.ButtonRole.RejectRole)
+            getattr(msg, "setDefaultButton", lambda *_: None)(skip_btn)
+            getattr(open_btn, "setFocus", lambda *_: None)(Qt.FocusReason.OtherFocusReason)
 
             while True:
                 msg.exec()
@@ -1788,9 +1837,8 @@ class _BaseInstallScreen(QWidget):
                         self._manual_dl_ok = True
                         return
                     QMessageBox.warning(
-                        self, "File Not Found",
-                        f"{filename} was not found in:\n{dest_folder}\n\n"
-                        "Make sure the file is downloaded and placed in the correct folder.",
+                        self, tr("File Not Found"),
+                        tr("{p0} was not found in:\n{p1}\n\nMake sure the file is downloaded and placed in the correct folder.", p0=filename, p1=dest_folder),
                     )
                     continue
                 else:
@@ -1816,6 +1864,8 @@ class _BaseInstallScreen(QWidget):
 
     def _on_done(self, ok):
         self._running = False
+        self.stop_btn.setVisible(False)
+        self.stop_btn.setEnabled(False)
         self._stop_pulse()
         self._tick.stop()
         # The results take the checklist's place, at full height
@@ -1825,7 +1875,7 @@ class _BaseInstallScreen(QWidget):
         self._hide_iw5_qr()
         inhibit.stop()
         el = int(time.time() - self._t0)
-        self.stat.setText(f"Finished in {el // 60}:{el % 60:02d}")
+        self.stat.setText(tr("Finished in {p0}:{p1}", p0=el // 60, p1=format(el % 60, '02d')))
         self.offline_mode = None
         incomplete = self._retryable()
         complete = ok and bool(self._results) and not incomplete
@@ -1853,7 +1903,7 @@ class _BaseInstallScreen(QWidget):
                 message = "Setup stopped before game setup. Check the log and try again."
             self.cur.setText(message)
             self.cur.setStyleSheet(f"color:{C_TREY};background:transparent;")
-            self.retry_btn.setText(f"Retry Incomplete ({len(incomplete)})")
+            self.retry_btn.setText(tr("Retry Incomplete ({p0})", p0=len(incomplete)))
             self.retry_btn.setAccessibleName(self.retry_btn.text())
             self.retry_btn.setVisible(bool(incomplete))
             if self._from_setup_selection:
@@ -1869,6 +1919,9 @@ class _BaseInstallScreen(QWidget):
                 self._set_primary(self.retry_btn, self.cont_btn)
         self.cont_btn.setVisible(True)
         _focus_first([self.retry_btn, self.cont_btn])
+        self.cur.setAccessibleName(self.cur.text())
+        _announce(self.cur)
+        _announce_progress(self.bar, 100 if complete else self._last_pct)
         # Deferred to the end so Steam isn't killed mid-verify by the install
         if self._iw5_needs_verify:
             self._iw5_needs_verify = False
@@ -1890,6 +1943,9 @@ class _BaseInstallScreen(QWidget):
         if getattr(self, "_running", False):
             return
         self._running = True
+        self._net_token = NetworkOperation(stall_seconds=90)
+        self.stop_btn.setVisible(True)
+        self.stop_btn.setEnabled(True)
         self._last_complete = False
         self._plut_skip = False; self._dg_skip = False; self._dg_skipped_ids = set()
         self._dg_token += 1
@@ -1900,7 +1956,7 @@ class _BaseInstallScreen(QWidget):
         self.log.setVisible(self._details_open)
         self.steps.setText(""); self.steps_scroll.setVisible(True)
         self.detail.setVisible(False)
-        self.cur.setText("Preparing..."); self.cur.setStyleSheet(f"color:{C_TEXT};background:transparent;")
+        self.cur.setText(tr("Preparing...")); self.cur.setStyleSheet(f"color:{C_TEXT};background:transparent;")
         self.stat.setText("")
         self._hide_plut_wait()
         self._hide_iw5_dg_wait()
@@ -1954,7 +2010,27 @@ class _BaseInstallScreen(QWidget):
             self._s.progress.emit(100, "Setup could not start.")
             self._s.done.emit(False)
 
+    def _cancel_install(self):
+        token = getattr(self, "_net_token", None)
+        if token is not None:
+            token.cancel()
+        self.stop_btn.setEnabled(False)
+        self.cur.setText(tr("Cancelling after the current download..."))
+        self._append_log("Install cancellation requested; stopping at the next safe point.")
+
     def _run(self):
+        from wrapper import launch_option_batch
+        try:
+            token = getattr(self, "_net_token", None) or NetworkOperation(stall_seconds=90)
+            with network_operation(token), launch_option_batch(self.steam_root):
+                self._run_with_errors()
+        except Exception as ex:
+            _log_to_file(f"[{self.screen_name}] launch-option write failed: {ex}")
+            self._s.log.emit(f"Could not save Steam launch options: {ex}")
+            self._s.progress.emit(100, "Setup could not finish.")
+            self._s.done.emit(False)
+
+    def _run_with_errors(self):
         import traceback as _tb
         try:
             # Before the installs: the Plutonium setup reads it
@@ -2352,7 +2428,7 @@ class _BaseInstallScreen(QWidget):
                 for dk in _dlc_bad:
                     dlc = _gcfg["dlc"][dk]
                     _depots.append({"depot": dlc["depot"], "manifest": dlc["manifest"], "app": dlc["app"]})
-                    _cmds.append(f"download_depot {dlc['app']} {dlc['depot']} {dlc['manifest']}")
+                    _cmds.append(tr(f"download_depot {dlc['app']} {dlc['depot']} {dlc['manifest']}"))
 
                 if not _dg_room("iw5", _dir, _depots, _has_mp):
                     continue
@@ -2599,11 +2675,12 @@ class _BaseInstallScreen(QWidget):
         # it doesn't reinstall (IW-Pad, IW3SP).
         run_appids = set()
         try:
-            from wrapper import clear_launch_options, clear_compat_tool
+            from wrapper import clear_launch_options, clear_compat_tool, launch_option_batch
             from detect_games import GAMES
             run_appids = {GAMES[k]["appid"] for k, _, _ in steam_sel if k in GAMES}
-            for appid in run_appids:
-                clear_launch_options(self.steam_root, appid)
+            with launch_option_batch(self.steam_root):
+                for appid in run_appids:
+                    clear_launch_options(self.steam_root, appid)
             # Only clear mappings that are re-applied below (GE-Proton found
             # and Steam games selected); otherwise earlier setups would lose them.
             compat_cleared = True
@@ -2674,10 +2751,10 @@ class _BaseInstallScreen(QWidget):
                     if create_launcher_shortcut(
                         on_progress=lambda m: self._s.log.emit(m)
                     ) is False:
-                        self._note("The Offline launcher shortcut was not created in Steam")
+                        self._note(tr("The Offline launcher shortcut was not created in Steam"))
             except Exception as ex:
                 self._s.log.emit(f"  Launcher shortcut failed: {ex}")
-                self._note(f"The Offline launcher shortcut failed: {ex}")
+                self._note(tr("The Offline launcher shortcut failed: {p0}", p0=ex))
 
             # LCD: prepare Heroic's shared prefix
             if cfg.is_lcd():
@@ -2848,7 +2925,7 @@ class _BaseInstallScreen(QWidget):
                 on_progress=lambda msg: self._s.log.emit(msg),
             )
             if failed:
-                self._note(f"{failed} game display config file(s) could not be written")
+                self._note(tr("{p0} game display config file(s) could not be written", p0=failed))
             if applied > 0:
                 self._s.log.emit(f"✓  Game display configs: {applied} written"
                                  + (f", {skipped} skipped" if skipped else "")
@@ -2866,10 +2943,10 @@ class _BaseInstallScreen(QWidget):
             from controller_profiles import install_controller_templates, assign_controller_profiles
             install_controller_templates(on_progress=self._s.log.emit)
             if assign_controller_profiles(on_progress=self._s.log.emit) == 0:
-                self._note("The Steam Deck controller layout could not be written for any game")
+                self._note(tr("The Steam Deck controller layout could not be written for any game"))
         except Exception as ex:
             self._s.log.emit(f"  Controller layout skipped: {ex}")
-            self._note(f"The Steam Deck controller layout was skipped: {ex}")
+            self._note(tr("The Steam Deck controller layout was skipped: {p0}", p0=ex))
 
         try:
             from wrapper import set_steam_input_enabled

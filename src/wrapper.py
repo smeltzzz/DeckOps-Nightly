@@ -301,8 +301,61 @@ _INTERSTITIAL_RE = re.compile(
 )
 
 
+_launch_batch = ContextVar("launch_batch", default=None)
+
+
+@contextmanager
+def launch_option_batch(steam_root):
+    """Coalesce launch-option edits into one write per localconfig.vdf.
+
+    Without this, updating several games read, backed up and fsynced the same
+    multi-MB localconfig.vdf once per appid. On an error pending edits are not
+    written. A failed final write raises so callers cannot report success.
+    """
+    real_root = os.path.realpath(steam_root)
+    current = _launch_batch.get()
+    if current is not None and current["root"] == real_root:
+        yield
+        return
+    batch = {"root": real_root, "entries": None}
+    token = _launch_batch.set(batch)
+    try:
+        yield
+    except BaseException:
+        _launch_batch.reset(token)
+        raise
+    _launch_batch.reset(token)
+    for path, state in (batch["entries"] or {}).items():
+        if state["content"] == state["original"]:
+            continue
+        if not _write_and_validate_vdf(path, state["content"], errors="surrogateescape"):
+            raise OSError(f"Could not write launch options to {path}")
+        for record in state["records"]:
+            _record_localconfig(*record)
+
+
+def _batch_entries(steam_root):
+    """Return cached batch entries for this root, loading them once."""
+    batch = _launch_batch.get()
+    if batch is None or os.path.realpath(steam_root) != batch["root"]:
+        return None
+    if batch["entries"] is None:
+        entries = {}
+        for uid, path, content in _localconfigs(steam_root):
+            entries[path] = {"uid": uid, "original": content,
+                             "content": content, "records": []}
+        batch["entries"] = entries
+    return batch["entries"]
+
+
 def _localconfigs(steam_root):
     """Yield (uid, vdf_path, content) for every user's localconfig.vdf."""
+    batch = _launch_batch.get()
+    if (batch is not None and batch["entries"] is not None
+            and os.path.realpath(steam_root) == batch["root"]):
+        for path, state in batch["entries"].items():
+            yield state["uid"], path, state["content"]
+        return
     userdata = os.path.join(steam_root, "userdata")
     if not os.path.exists(userdata):
         return
@@ -645,8 +698,11 @@ def set_launch_options(steam_root, appid, options, *, replace=False):
     # Escape double quotes so the value is valid inside a VDF quoted string
     vdf_options = options.replace('"', '\\"')
     in_place = 0
+    batch = _batch_entries(steam_root)
+    sources = ([(s["uid"], p, s["content"]) for p, s in batch.items()]
+               if batch is not None else _localconfigs(steam_root))
 
-    for uid, vdf_path, content in _localconfigs(steam_root):
+    for uid, vdf_path, content in sources:
         block = _app_block(content, appid)
         if not block:
             continue
@@ -670,7 +726,13 @@ def set_launch_options(steam_root, appid, options, *, replace=False):
             _log.warning("LaunchOptions not set for %s (uid %s): %s", appid, uid, ex)
             continue
 
-        if _write_and_validate_vdf(vdf_path, content, errors="surrogateescape"):
+        if batch is not None:
+            if content != batch[vdf_path]["content"]:
+                batch[vdf_path]["content"] = content
+                batch[vdf_path]["records"].append(
+                    (uid, appid, "LaunchOptions", vdf_options))
+            in_place += 1
+        elif _write_and_validate_vdf(vdf_path, content, errors="surrogateescape"):
             _record_localconfig(uid, appid, "LaunchOptions", vdf_options)
             in_place += 1
 
@@ -689,8 +751,11 @@ def clear_launch_options(steam_root, appid):
     Must be called while Steam is closed.
     """
     appid = str(appid)
+    batch = _batch_entries(steam_root)
+    sources = ([(s["uid"], p, s["content"]) for p, s in batch.items()]
+               if batch is not None else _localconfigs(steam_root))
 
-    for uid, vdf_path, content in _localconfigs(steam_root):
+    for uid, vdf_path, content in sources:
         block = _app_block(content, appid)
         if not block:
             continue
@@ -706,7 +771,11 @@ def clear_launch_options(steam_root, appid):
             continue
 
         content = _set_flat_value(content, found, "")
-        if _write_and_validate_vdf(vdf_path, content, errors="surrogateescape"):
+        if batch is not None:
+            if content != batch[vdf_path]["content"]:
+                batch[vdf_path]["content"] = content
+                batch[vdf_path]["records"].append((uid, appid, "LaunchOptions", ""))
+        elif _write_and_validate_vdf(vdf_path, content, errors="surrogateescape"):
             _record_localconfig(uid, appid, "LaunchOptions", "")
 
 
@@ -743,7 +812,10 @@ def restore_launch_options(steam_root, snapshot, appid):
     appid = str(appid)
     saved = (snapshot or {}).get(appid) or {}
     restored = []
-    for uid, vdf_path, content in _localconfigs(steam_root):
+    batch = _batch_entries(steam_root)
+    sources = ([(s["uid"], p, s["content"]) for p, s in batch.items()]
+               if batch is not None else _localconfigs(steam_root))
+    for uid, vdf_path, content in sources:
         value = saved.get(uid)
         if not value:
             continue
@@ -759,7 +831,11 @@ def restore_launch_options(steam_root, snapshot, appid):
         except ValueError as ex:
             _log.warning("LaunchOptions not restored for %s (uid %s): %s", appid, uid, ex)
             continue
-        if _write_and_validate_vdf(vdf_path, content, errors="surrogateescape"):
+        if batch is not None:
+            batch[vdf_path]["content"] = content
+            batch[vdf_path]["records"].append((uid, appid, "LaunchOptions", value))
+            restored.append(uid)
+        elif _write_and_validate_vdf(vdf_path, content, errors="surrogateescape"):
             _record_localconfig(uid, appid, "LaunchOptions", value)
             restored.append(uid)
     return restored

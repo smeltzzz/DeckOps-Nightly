@@ -202,6 +202,13 @@ def _write_layout_safe(uid, appid, names=(), numbered=True, prog=None):
 
 
 def assign_controller_profiles(gyro_mode=None, on_progress=None):
+    """Apply layouts, batching all configset edits into one write per file."""
+    from steam_common import batch_configsets
+    with batch_configsets():
+        return _assign_controller_profiles(gyro_mode, on_progress)
+
+
+def _assign_controller_profiles(gyro_mode=None, on_progress=None):
     """Apply the one Deck layout to supported games, own copies and shortcuts.
 
     Returns how many layouts were written (0: none could be, so the caller must not

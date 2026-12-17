@@ -29,6 +29,8 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from log import get_logger
 
@@ -288,6 +290,43 @@ def shortcut_title_key(title: str) -> str:
     return re.sub(r'[/\\?%*:|"<>.]', "", title.lower())
 
 
+_configset_batch = ContextVar("configset_batch", default=None)
+
+
+@contextmanager
+def batch_configsets():
+    """Coalesce configset patches into one read/write per file.
+
+    Applying the bundled layout touches the same configset for every game and
+    shortcut. Without batching that was one full read, backup and fsync per
+    key. On an exception nothing pending is flushed, keeping the old partial-
+    write guarantees.
+    """
+    batch = {}
+    token = _configset_batch.set(batch)
+    try:
+        yield
+    except BaseException:
+        _configset_batch.reset(token)
+        raise
+    _configset_batch.reset(token)
+    for path, state in batch.items():
+        final = state["content"]
+        if final is None:
+            continue
+        if state["existed"]:
+            if final == state["original"]:
+                pass
+            else:
+                keep_original(path)
+                backup_file(path)
+                atomic_write(path, final.encode("utf-8", "surrogateescape"))
+        else:
+            atomic_write(path, final.encode("utf-8", "surrogateescape"))
+        for key, template in state["ops"]:
+            record_configset_edit(path, key, template)
+
+
 def patch_configset(configset_path: str, key: str, template_name: str):
     """
     Patch a single key in a configset VDF to use our template.
@@ -296,6 +335,38 @@ def patch_configset(configset_path: str, key: str, template_name: str):
     Every write is recorded in the wrapper ledger for uninstall reversal.
     """
     entry = f'\t"{key}"\n\t{{\n\t\t"template"\t\t"{template_name}"\n\t}}\n'
+    batch = _configset_batch.get()
+    if batch is not None:
+        state = batch.get(configset_path)
+        if state is None:
+            existed = os.path.exists(configset_path)
+            if existed:
+                with open(configset_path, "r", encoding="utf-8",
+                          errors="surrogateescape") as f:
+                    original = f.read()
+            else:
+                original = None
+            state = {"existed": existed, "original": original,
+                     "content": original, "ops": []}
+            batch[configset_path] = state
+        content = state["content"]
+        if content is None or not content.strip():
+            content = '"controller_config"\n{\n' + entry + '}\n'
+        else:
+            pattern = rf'\t"{re.escape(key)}"\n\t\{{[^}}]*\}}\n?'
+            if re.search(pattern, content, re.MULTILINE | re.DOTALL):
+                content = re.sub(pattern, entry, content,
+                                 flags=re.MULTILINE | re.DOTALL)
+            else:
+                content = content.rstrip()
+                if not content.endswith("}"):
+                    _log.warning("configset %s not patched for %s: unexpected format",
+                                 configset_path, key)
+                    return
+                content = content[:-1].rstrip() + "\n" + entry + "}\n"
+        state["content"] = content
+        state["ops"].append((key, template_name))
+        return
 
     if not os.path.exists(configset_path):
         os.makedirs(os.path.dirname(configset_path), exist_ok=True)

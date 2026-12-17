@@ -84,6 +84,12 @@ def install_sp_mod(game_key: str, install_dir: str, on_progress=None,
 
     digests = cdn_digests() if files else {}
     if files:
+        missing = [cdn_path for cdn_path, _ in files if not digests.get(cdn_path)]
+        if missing:
+            raise RuntimeError(
+                "Could not verify the AlterWare game files (the digest list is "
+                "missing or incomplete). Nothing was changed; try again when the "
+                "connection is stable.")
         # Download the whole AlterWare set off to the side, then swap it in as one
         # (with rollback), like IW-Pad: a failure on file N used to leave the first
         # N-1 replaced, e.g. a new iw4x-sp.exe beside the old data/iw4sp.exe it
@@ -96,8 +102,6 @@ def install_sp_mod(game_key: str, install_dir: str, on_progress=None,
                 dst = os.path.join(staging, local_path)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 name = os.path.basename(local_path)
-                if digests and cdn_path not in digests:
-                    _log.warning("AlterWare files.json has no digest for %s, downloading unverified", cdn_path)
                 download(f"{_CDN_BASE}/{cdn_path}", dst,
                          lambda p, m, i=i: prog(int((i + p / 100) * 100 / steps), m), name,
                          digest=digests.get(cdn_path))
@@ -146,6 +150,9 @@ def _stage_zip(archive: str, staged: str) -> list:
 def _fetch_iw_pad(game_key, install_dir, arch, prog, release=None, tries=3, timeout=60):
     url, dg = release or github_asset("GalvarinoDev/IW-Pad", f"iw-pad-{arch}.zip",
                                       fallback=_IW_PAD_URL.format(arch))
+    if not dg:
+        raise RuntimeError("Could not verify the IW-Pad release (GitHub published no "
+                           "digest). Nothing was changed; try again shortly.")
     # Download and extract off to the side, then swap the files in as one set: a kill
     # mid-extraction (the pre-launch update has a time limit) used to leave a mixed
     # iw-pad.exe / iw-pad.dll pair that ran until the next launch retried.

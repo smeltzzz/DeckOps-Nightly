@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 REPO = Path(__file__).resolve().parents[1]
 
 
+@unittest.skipIf(os.name != "posix", "HOME redirection only applies on POSIX")
 class TestHomeGuard(unittest.TestCase):
     def test_home_is_redirected_to_a_temp_dir(self):
         home = os.environ.get("DECKOPS_TEST_HOME")
@@ -142,7 +143,7 @@ class TestFindGamePid(unittest.TestCase):
 
 class TestCurlHttpsOnly(unittest.TestCase):
     def _curl_lines(self, name):
-        text = (REPO / name).read_text().replace("\\\n", " ")
+        text = (REPO / name).read_text(encoding="utf-8").replace("\\\n", " ")
         return [ln for ln in text.splitlines() if "curl " in ln]
 
     def test_redirect_following_curls_pin_https(self):
@@ -156,7 +157,7 @@ class TestCurlHttpsOnly(unittest.TestCase):
                     self.assertIn("--proto-redir", line, f"{name}: {line.strip()}")
 
     def test_remote_script_download_is_pinned(self):
-        launcher = (REPO / "launcher.sh").read_text().replace("\\\n", " ")
+        launcher = (REPO / "launcher.sh").read_text(encoding="utf-8").replace("\\\n", " ")
         m = re.search(r"run_remote_script\(\) \{.*?\n\}", launcher, re.S)
         self.assertIsNotNone(m)
         curl = [ln for ln in m.group(0).splitlines() if "curl " in ln]

@@ -29,7 +29,7 @@ DeckOps bundles the Steam Deck Steam Input layout **Call of Duty with controller
 
 IW-Pad and AlterWare do not repair the remote code execution (RCE) vulnerabilities in MW2 SP and MW3 SP. We do not recommend that you play Special Ops in MW2 or MW3. If you play Special Ops, you do so at your own risk.
 
-Supports Steam Deck (LCD and OLED), Steam Machine, Legion Go / Go S / Go 2, ROG Ally / Ally X, MSI Claw 8, and PC. SteamOS, Bazzite, and CachyOS supported.
+Supports Steam Deck (LCD and OLED), Steam Machine, Legion Go / Go S / Go 2, ROG Ally / Ally X / Xbox Ally, MSI Claw 8, Retroid Pocket 6, and PC. SteamOS, Bazzite, CachyOS, and Armada supported.
 
 Call of Duty: Ghosts, Advanced Warfare, and Black Ops III are no longer supported. If you set them up with an earlier version, Full Uninstall still removes their DeckOps files.
 
@@ -101,7 +101,7 @@ If something fails, the result screen shows what needs attention and offers **Re
 
 DeckOps bundles **Call of Duty with controller support** for Steam Deck LCD/OLED controls and assigns it to supported games and DeckOps shortcuts while Steam is closed. Its controls are defined by that layout, which does not explicitly bind gyro; add gyro in Steam Input yourself if you want it. DeckOps no longer offers gyro mode or external-controller presets. For other controllers, pick a layout in Steam Input manually.
 
-Supported game modes receive `gpad_stick_deadzone_min "0.05"` and `gpad_stick_deadzone_max "0.00"` on install and when you open the Game Library. You can also re-apply the values from Settings. MW1 and BO2 campaign do not use these text-config settings; MW2/MW3 campaigns ignore their text configs.
+Supported game modes receive `gpad_stick_deadzone_min "0.05"` and `gpad_stick_deadzone_max "0.00"` on install and when you open the Game Library. Automatic application can be turned off in Game tweaks; **Re-apply Deadzone** still patches existing configs. MW1 and BO2 campaign do not use these text-config settings; MW2/MW3 campaigns ignore their text configs.
 
 ---
 
@@ -111,13 +111,16 @@ Supported game modes receive `gpad_stick_deadzone_min "0.05"` and `gpad_stick_de
 |---|---|
 | Background Music | Plays music inside DeckOps. Turn it on or off and set the volume. |
 | Controller Profiles | **Re-apply Controller Layout** assigns the bundled Steam Deck layout to DeckOps games and shortcuts. Closes Steam; other controller types are untouched. |
-| Controller Deadzone | Automatically sets supported game configs to 0.05 minimum and 0.00 maximum. **Re-apply Deadzone** patches existing configs without replacing other settings. |
+| Controller Deadzone | Holds 0.05 minimum and 0.00 maximum defaults. Automatic application when Game Library opens can be turned off in Game tweaks; **Re-apply Deadzone** still patches existing configs without replacing other settings. |
 | Shortcuts | **Repair Shortcuts** re-adds any missing DeckOps shortcuts and repairs the launch menus and launch options of your games. Closes Steam. |
 | Save Backup | Copies your saves, stats and Plutonium mods to a folder that survives an uninstall. Steam can stay open. |
 | Check My Setup | Checks each game's folder, mod files, Steam launch option, Proton prefix, and that Steam runs it with the GE-Proton DeckOps set up. Also checks DeckOps shortcuts (legacy CoD4x MP, your own copies, Plutonium Offline). It changes nothing; **Fix** runs that game's Update, or **Repair Shortcuts** for the shortcuts. |
 | Player Name | Your name in existing CoD4x setups, IW4x, and Plutonium offline. |
 | FPS and FOV | **Apply 90 FPS / 90 FOV** writes both into the game configs of MW1 (campaign and multiplayer), MW2 and MW3 multiplayer, WaW, BO1, and BO2 (every mode); nothing else in those files changes. The MW2 and MW3 campaigns (64-bit Steam builds) ignore their config files, so that button does nothing for them. Their FOV is set to 90 automatically every time you start the game (`fovwatch.py`). Their FPS is set by the **MW2/MW3 FPS Limit** button, which limits the frame rate to 90 with DXVK in the launch option (it closes Steam when you change it). |
 | Shader Cache (LCD only) | Clears the shader cache of every game you have set up. |
+| Text & UI Size | Scales the whole interface to 100%, 115% or 125%. Close and reopen DeckOps to apply the change. |
+| Contrast & Motion | High contrast uses a stronger black/white palette and applies after reopening DeckOps. Reduced motion stops animated busy dots and pulsing progress bars immediately. |
+| Field Guide | Reopens the setup-complete notes with the launch steps and safety guidance for your configured games. |
 | Updates & Logs | **Check for Updates** looks for a new DeckOps version. **Copy Log** and **View Log** show what DeckOps has done, for bug reports. |
 | Full Uninstall | Removes DeckOps from your games and Steam while keeping save backups and unrelated Plutonium data. If Stable is also installed, shared game files and Steam settings stay in place. Set up the same games and Offline Mode in Stable first; uninstall stops rather than leave games pointing at missing configuration. Unverified mods and player data are kept. |
 | Reset DeckOps Config | Clears your setup and runs setup again. |
@@ -135,7 +138,7 @@ https://discord.gg/bkSQeq5Azk
 
 DeckOps is an installer. This project would not exist without years of foundational work from these teams:
 
-The interface uses [Atkinson Hyperlegible](https://brailleinstitute.org/freefont), licensed under the SIL Open Font License (see `assets/fonts/AtkinsonHyperlegible-OFL.txt`), for readable body text. Russo One remains the display face. The Plutonium Offline launcher is rebuilt with `scripts/build_offline_launcher.ps1`; see `docs/offline-launcher-build.md`.
+The interface uses [Atkinson Hyperlegible](https://brailleinstitute.org/freefont), licensed under the SIL Open Font License (see `assets/fonts/AtkinsonHyperlegible-OFL.txt`), for readable body text. Russo One remains the display face (see `assets/fonts/RussoOne-OFL.txt`). The Plutonium Offline launcher is rebuilt with `scripts/build_offline_launcher.ps1`; see `docs/offline-launcher-build.md`.
 
 **[CoD4R](https://iw3x.com/)** - MW1 MP client (Call of Duty 4: Revived) by [k/divity](https://github.com/Divity). Native controller support, aim assist, server browser, and bot support. [Website](https://iw3x.com/) | [Discord](https://discord.com/invite/uWAuFzru34) | 💰 [Ko-fi](https://ko-fi.com/divity)
 

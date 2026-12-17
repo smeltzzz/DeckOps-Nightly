@@ -27,6 +27,7 @@ from datetime import datetime
 
 from identity import CONFIG_PATH
 from log import get_logger
+from steam_common import atomic_write
 
 _log = get_logger(__name__)
 
@@ -411,11 +412,34 @@ def _has_room(need: int, group: str, prog) -> bool:
         free = shutil.disk_usage(BACKUP_ROOT).free
     except OSError:
         return True
-    if need + _SPACE_MARGIN <= free:
+    # The finished copy and its previous generation coexist during the swap.
+    if need * 2 + _SPACE_MARGIN <= free:
         return True
     _log.warning("save backup: %s needs %d bytes, %d free", group, need, free)
-    prog(f"  ⚠ {group}: not enough free space ({need >> 20} MB needed, "
-         f"{free >> 20} MB free), skipped; the previous backup is kept")
+    prog(f"  ⚠ {group}: not enough free space (about {(need * 2) >> 20} MB needed "
+         f"with the previous backup kept, {free >> 20} MB free), skipped; "
+         "the previous backup is kept")
+    return False
+
+
+def _has_restore_room(src: str, dst: str, group: str, prog) -> bool:
+    """Check space for the safety copy plus the restored files before writing."""
+    need = _tree_size(src) + (_tree_size(dst) if os.path.isdir(dst) else 0)
+    probe = dst
+    while probe and not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    try:
+        free = shutil.disk_usage(probe or os.path.dirname(os.path.abspath(dst))).free
+    except OSError:
+        return True
+    if need + _SPACE_MARGIN <= free:
+        return True
+    _log.warning("save restore: %s needs %d bytes, %d free", group, need, free)
+    prog(f"  ⚠ {group}: not enough free space to restore safely "
+         f"({need >> 20} MB needed, {free >> 20} MB free); current saves were kept")
     return False
 
 
@@ -492,10 +516,7 @@ def _write_meta(groups: dict):
             names.append(g)
     meta = {"backed_up_at": now, "groups": names,
             "group_times": {g: times[g] for g in names if g in times}}
-    tmp = meta_path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(meta, f, indent=2)
-    os.replace(tmp, meta_path)
+    atomic_write(meta_path, json.dumps(meta, indent=2).encode("utf-8"))
 
 
 def _keep_pre_restore(path: str) -> bool:
@@ -594,10 +615,13 @@ def backup_saves(steam_root: str = None, on_progress=None,
     for group_name, group in SAVE_GROUPS.items():
         keys = group["keys"]
 
-        # Check if any key in this group is installed
-        has_key = any(k in setup_games for k in keys)
-        if installed_games:
-            has_key = has_key or any(k in installed_games for k in keys)
+        # With an explicit selection (for example updating one game), only
+        # back up groups that belong to that selection. Without one, use every
+        # configured game. The old OR meant updating one game copied them all.
+        if installed_games is not None:
+            has_key = any(k in installed_games for k in keys)
+        else:
+            has_key = any(k in setup_games for k in keys)
         if not has_key:
             continue
 
@@ -792,6 +816,9 @@ def restore_saves(steam_root: str = None, installed_games: dict = None,
                     src = os.path.join(src_root, p)
                     if not os.path.isdir(src):
                         continue
+                    target_part = os.path.join(tdst, p)
+                    if not _has_restore_room(src, target_part, group_name, on_progress):
+                        continue
                     # Each part can contain player-created data. Keep mods and
                     # usermaps too, once per destination even with shared sources.
                     if (tdst, p) not in kept:
@@ -819,6 +846,8 @@ def restore_saves(steam_root: str = None, installed_games: dict = None,
             _log.debug("save restore: %s — dest not found, skipping", group_name)
             continue
 
+        if not _has_restore_room(backup_dir, dst, group_name, on_progress):
+            continue
         if not _keep_pre_restore(dst):
             on_progress(f"  ⚠ {group_name}: could not keep your current saves in {dst} "
                         "(disk full?), so they were not replaced")
@@ -883,11 +912,8 @@ def mark_restore_offer_handled():
         return
     meta["restore_offer_handled"] = meta.get("backed_up_at")
     meta_path = os.path.join(BACKUP_ROOT, "backup_info.json")
-    tmp = meta_path + ".tmp"
     try:
-        with open(tmp, "w") as f:
-            json.dump(meta, f, indent=2)
-        os.replace(tmp, meta_path)
+        atomic_write(meta_path, json.dumps(meta, indent=2).encode("utf-8"))
     except OSError as ex:
         _log.warning("save backup: could not record the restore answer: %s", ex)
 

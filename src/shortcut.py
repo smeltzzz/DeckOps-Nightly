@@ -2377,6 +2377,14 @@ def _remap_shortcut_ge(steam_root: str, expected: dict, present: set, prog) -> l
 
 
 def repair_shortcuts(steam_root: str = None, on_progress=None) -> list:
+    """Repair shortcuts with all launch-option writes batched per user file."""
+    from wrapper import launch_option_batch
+    sr = steam_root or default_steam_root()
+    with launch_option_batch(sr):
+        return _repair_shortcuts(sr, on_progress)
+
+
+def _repair_shortcuts(steam_root: str = None, on_progress=None) -> list:
     """Re-add shortcuts for set-up games that are missing for any Steam
     user, point present ones back at DeckOps's GE-Proton, and move an old
     own BO2 SP shortcut to t6sp.exe. Returns the names that were re-added,
