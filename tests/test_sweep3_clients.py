@@ -68,9 +68,13 @@ class IwPadArchiveContentTests(_TmpCase):
         def fake_download(url, dest, *a, **k):
             Path(dest).write_bytes(zpath.read_bytes())
 
-        with patch.object(sp_mod, "download", side_effect=fake_download), patch("config.set_iw_pad"):
-            sp_mod._fetch_iw_pad("iw4sp", str(game), "x64", lambda p, m: None,
-                                 release=("https://h/r/download/v1/iw-pad-x64.zip", "sha256:a"))
+        with patch.object(sp_mod, "download", side_effect=fake_download), patch("config.set_iw_pad") as record:
+            try:
+                sp_mod._fetch_iw_pad("iw4sp", str(game), lambda p, m: None,
+                                     release=("https://h/r/download/v1/iw-pad.zip", "sha256:" + "a" * 64))
+            except Exception:
+                record.assert_not_called()
+                raise
         return game
 
     def test_archive_without_iw_pad_exe_is_rejected(self):
@@ -86,9 +90,16 @@ class IwPadArchiveContentTests(_TmpCase):
         with self.assertRaises(RuntimeError):
             self._fetch({})
 
-    def test_good_archive_still_installs(self):
-        game = self._fetch({"iw-pad.exe": b"exe", "iw-pad.dll": b"dll"})
-        self.assertEqual((game / "iw-pad.exe").read_bytes(), b"exe")
+    def test_either_missing_dll_prevents_install(self):
+        for other, missing in (("iw-pad.dll", "iw-pad32.dll"), ("iw-pad32.dll", "iw-pad.dll")):
+            with self.subTest(missing=missing), self.assertRaisesRegex(RuntimeError, missing):
+                self._fetch({"iw-pad.exe": b"exe", other: b"dll"})
+        self.assertEqual(list((self.root / "game").iterdir()), [])
+
+    def test_empty_binary_prevents_install(self):
+        with self.assertRaisesRegex(RuntimeError, "invalid iw-pad32.dll"):
+            self._fetch({"iw-pad.exe": b"exe", "iw-pad.dll": b"dll", "iw-pad32.dll": b""})
+        self.assertEqual(list((self.root / "game").iterdir()), [])
 
 
 class IwSpStagingTests(_TmpCase):

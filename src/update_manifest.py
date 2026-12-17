@@ -20,6 +20,7 @@ import zipfile
 
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
+# Older installs may still contain the downloaded MP3; don't treat it as an app file.
 _PROTECTED = {"deckops.json", "VERSION", "assets/music/background.mp3"}
 _JOURNAL = "transaction.json"
 

@@ -2193,7 +2193,7 @@ class ConfigConcurrentUpdateTests(unittest.TestCase):
         def ui_setting():
             start.wait()
             for i in range(20):
-                self.cfg.set_music_volume(i / 20)
+                self.cfg.set_player_name(f"Player {i}")
 
         threads = [threading.Thread(target=mark, args=(k,)) for k in keys] + \
                   [threading.Thread(target=ui_setting)]
@@ -2202,6 +2202,7 @@ class ConfigConcurrentUpdateTests(unittest.TestCase):
         for t in threads:
             t.join(30)
         self.assertEqual(sorted(self.cfg.get_setup_games()), sorted(keys))
+        self.assertEqual(self.cfg.get_player_name(), "Player 19")
 
     def test_transaction_is_reentrant(self):
         with self.cfg.transaction():
@@ -2351,6 +2352,9 @@ class IwPadStagingTests(unittest.TestCase):
         self.game.mkdir()
         (self.game / "iw-pad.exe").write_bytes(b"old exe")
         (self.game / "iw-pad.dll").write_bytes(b"old dll")
+        (self.game / "iw-pad32.dll").write_bytes(b"old 32-bit dll")
+        self.release = ("https://github.com/GalvarinoDev/IW-Pad/releases/download/v0.1.3/iw-pad.zip",
+                        "sha256:85c420909d11e1ab0e1863eaa49b3e3f0b98e35376e1b34929fcd1431b28877e")
 
     def _zip(self, members):
         import zipfile
@@ -2360,40 +2364,75 @@ class IwPadStagingTests(unittest.TestCase):
                 zf.writestr(name, data)
         return path
 
-    def _fetch(self, zpath, **kw):
+    def _old_files(self):
+        self.assertEqual({p.name: p.read_bytes() for p in self.game.iterdir()},
+                         {"iw-pad.exe": b"old exe", "iw-pad.dll": b"old dll", "iw-pad32.dll": b"old 32-bit dll"})
+
+    def test_steam_install_and_prelaunch_use_same_verified_archive(self):
+        payload = {"iw-pad.exe": b"new exe", "iw-pad.dll": b"new dll", "iw-pad32.dll": b"new 32-bit dll"}
+        zpath = self._zip({**payload, "classic/": b"", "classic/z_iwpad.pk3": b"menu"})
+
         def fake_download(url, dest, *a, **k):
-            fake_download.kw = k
-            Path(dest).write_bytes(Path(zpath).read_bytes())
-        with patch.object(self.sp, "download", side_effect=fake_download), \
-             patch("config.set_iw_pad"):
-            self.sp._fetch_iw_pad("iw4sp", str(self.game), "x64", lambda p, m: None,
-                                  release=("https://h/r/download/v1/iw-pad-x64.zip", "sha256:a"), **kw)
-        return fake_download.kw
+            self.assertEqual(url, self.release[0])
+            self.assertEqual(k["digest"], self.release[1])
+            self.assertEqual(Path(dest).name, "iw-pad.zip")
+            Path(dest).write_bytes(zpath.read_bytes())
 
-    def test_both_files_are_replaced_and_nothing_is_left_behind(self):
-        self._fetch(self._zip({"iw-pad.exe": b"new exe", "iw-pad.dll": b"new dll"}))
-        self.assertEqual((self.game / "iw-pad.exe").read_bytes(), b"new exe")
-        self.assertEqual((self.game / "iw-pad.dll").read_bytes(), b"new dll")
-        self.assertEqual(sorted(p.name for p in self.game.iterdir()), ["iw-pad.dll", "iw-pad.exe"])
+        with patch.object(self.sp, "github_asset", return_value=self.release) as asset, \
+             patch.object(self.sp, "cdn_digests") as cdn, \
+             patch.object(self.sp, "download", side_effect=fake_download) as download, \
+             patch("wrapper.clear_launch_options"), patch("wrapper.set_launch_options", return_value=1) as launch, \
+             patch("config.get_iw_pad", return_value={}) as saved, patch("config.set_iw_pad") as record:
+            self.sp.install_sp_mod("iw4sp", str(self.game), source="steam", steam_root="steam")
+            asset.assert_called_once_with("GalvarinoDev/IW-Pad", "iw-pad.zip", timeout=30)
+            cdn.assert_not_called()
+            self.assertEqual(launch.call_args.args[:2], ("steam", 10180))
+            self.assertIn("iw-pad.exe", launch.call_args.args[2])
+            record.assert_called_once_with("iw4sp", {"tag": "v0.1.3", "digest": self.release[1]})
+            self.assertEqual({p.name: p.read_bytes() for p in self.game.iterdir()}, payload)
 
-    def test_a_bad_archive_leaves_the_installed_pair_untouched(self):
-        with self.assertRaises(ValueError):
-            self._fetch(self._zip({"iw-pad.exe": b"new exe", "../escape.txt": b"x"}))
-        self.assertEqual((self.game / "iw-pad.exe").read_bytes(), b"old exe")
-        self.assertEqual((self.game / "iw-pad.dll").read_bytes(), b"old dll")
-        self.assertEqual(sorted(p.name for p in self.game.iterdir()), ["iw-pad.dll", "iw-pad.exe"])
-        self.assertFalse(Path(self.tmp.name, "escape.txt").exists())
-        self.assertFalse((self.game.parent / "escape.txt").exists())
-
-    def test_prelaunch_update_makes_one_short_attempt(self):
-        import config
-        seen = {}
-        with patch.object(self.sp, "github_asset", return_value=("https://h/r/download/v2/iw-pad-x64.zip", "sha256:b")), \
-             patch.object(config, "get_iw_pad", return_value={}), \
-             patch.object(config, "get_setup_games", return_value={}), \
-             patch.object(self.sp, "_fetch_iw_pad", side_effect=lambda *a, **k: seen.update(k)):
+            for p in self.game.iterdir():
+                p.write_bytes(b"old")
             self.sp.update_iw_pad("iw4sp", str(self.game))
-        self.assertEqual((seen["tries"], seen["timeout"]), (1, 10))
+            asset.assert_called_with("GalvarinoDev/IW-Pad", "iw-pad.zip", timeout=5)
+            self.assertEqual(download.call_count, 2)
+            self.assertEqual((download.call_args.kwargs["tries"], download.call_args.kwargs["timeout"]), (1, 10))
+            self.assertEqual(record.call_count, 2)
+            self.assertEqual({p.name: p.read_bytes() for p in self.game.iterdir()}, payload)
+
+            saved.return_value = {"tag": "v0.1.3", "digest": self.release[1]}
+            self.sp.update_iw_pad("iw4sp", str(self.game))
+            self.assertEqual(download.call_count, 2)
+            self.assertEqual(record.call_count, 2)
+
+    def test_a_bad_archive_leaves_installed_files_untouched(self):
+        zpath = self._zip({"iw-pad.exe": b"new exe", "../escape.txt": b"x"})
+
+        def fake_download(url, dest, *a, **kw):
+            Path(dest).write_bytes(zpath.read_bytes())
+
+        with patch.object(self.sp, "github_asset", return_value=self.release), \
+             patch.object(self.sp, "download", side_effect=fake_download), \
+             patch("config.get_iw_pad", return_value={}), patch("config.set_iw_pad") as record:
+            with self.assertRaises(ValueError):
+                self.sp.update_iw_pad("iw4sp", str(self.game))
+            record.assert_not_called()
+        self._old_files()
+        self.assertFalse(Path(self.tmp.name, "escape.txt").exists())
+
+    def test_missing_or_malformed_digest_prevents_download(self):
+        for digest in (None, "sha256:bad", "sha1:" + "a" * 40):
+            with self.subTest(digest=digest), \
+                 patch.object(self.sp, "github_asset", return_value=(self.release[0], digest)), \
+                 patch.object(self.sp, "download") as download, patch("config.set_iw_pad") as record:
+                with self.assertRaisesRegex(RuntimeError, "valid SHA-256 digest"):
+                    self.sp.install_sp_mod("iw4sp", str(self.game), source="steam")
+                logs = []
+                self.sp.update_iw_pad("iw4sp", str(self.game), log=logs.append)
+                self.assertIn("update skipped", logs[-1])
+                download.assert_not_called()
+                record.assert_not_called()
+        self._old_files()
 
 
 class Cod4xRegistryTests(unittest.TestCase):

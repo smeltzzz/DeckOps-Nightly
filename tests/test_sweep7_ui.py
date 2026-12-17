@@ -193,10 +193,10 @@ class RestoreAndResetTests(_Base):
         s = self.settings()
         with patch.object(ui_manage.cfg, "reset", side_effect=OSError("permission denied")), \
              patch.object(ui_manage.QTimer, "singleShot") as timer, \
-             patch.object(s, "_reload_saved_settings") as reload:
+             patch.object(s, "_refresh_cap_btn") as refresh:
             s._reset_deckops()
         timer.assert_not_called()
-        reload.assert_not_called()
+        refresh.assert_not_called()
         self.assertIn("Could not reset config", s.status.text())
         self.assertIn("permission denied", s.status.text())
 
@@ -381,9 +381,7 @@ class DialogAndLabelTests(_Base):
     def test_dynamic_button_labels_keep_their_accessible_names_current(self):
         s = self.settings()
         s._refresh_cap_btn()
-        s._sync_music_toggle()
-        for b in (s._cap_btn, s._music_toggle):
-            self.assertEqual(b.accessibleName(), b.text())
+        self.assertEqual(s._cap_btn.accessibleName(), s._cap_btn.text())
         screen = self.install()
         screen._toggle_details()
         self.assertEqual(screen.details_btn.accessibleName(), "Hide details")

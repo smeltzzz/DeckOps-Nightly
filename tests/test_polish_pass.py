@@ -148,6 +148,40 @@ class NetworkTokenTests(unittest.TestCase):
             with self.assertRaises(net.DownloadCancelled):
                 net.download("https://example.invalid/file", str(Path(tmp) / "file"))
 
+    def test_stall_clock_applies_to_each_transfer_not_the_whole_update(self):
+        from io import BytesIO
+
+        import net
+
+        now = [0.0]
+
+        class Response(BytesIO):
+            headers = {"Content-Length": "2"}
+            status = 200
+
+        class SlowResponse(Response):
+            def read(self, n):
+                now[0] += 91
+                return super().read(n)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(net.time, "monotonic", side_effect=lambda: now[0]), \
+             patch.object(net.urllib.request, "urlopen") as open_url:
+            token = net.NetworkOperation(total_seconds=300, stall_seconds=90)
+            dest = Path(tmp) / "file"
+            with net.network_operation(token):
+                now[0] = 156  # Local work took longer than the network stall allowance.
+                open_url.side_effect = [SlowResponse(b"ok"), Response(b"ok")]
+                with self.assertRaises(net.DownloadStalled):
+                    net.download("https://example.invalid/file", str(dest), tries=1)
+                self.assertFalse(dest.exists())
+                net.download("https://example.invalid/file", str(dest), tries=1)
+                self.assertEqual(dest.read_bytes(), b"ok")
+                now[0] = 300  # Starting a transfer does not renew the overall deadline.
+                with self.assertRaises(net.DownloadDeadline):
+                    net.download("https://example.invalid/file", str(dest), tries=1)
+                self.assertEqual(open_url.call_count, 2)
+
     def test_active_token_cancels_a_blocked_download_read(self):
         import threading
         import time

@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from qt import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea,
     QLabel, QPushButton, QProgressBar, QPlainTextEdit,
-    QFrame, QSizePolicy, QMessageBox, QLineEdit, QSlider, QDialog,
+    QFrame, QSizePolicy, QMessageBox, QLineEdit, QDialog,
 )
 from qt import Qt, QTimer
 from qt import QPixmap
@@ -33,8 +33,6 @@ from ui_constants import (
     _active_keys, _active_client, _active_appid,
     SP_IMAGE_URLS, IMG_RATIO,
     HEROES_DIR, PROJECT_ROOT,
-    _clean_volume, _clean_enabled, _reload_audio_settings,
-    _set_audio_volume, _set_audio_enabled, _start_audio, _kill_audio,
     go_to, get_screen,
     FONT_BODY, FONT_ACTION, BTN_MIN_H, LABELS, screen_title,
     _no_focus_scroll, _chain_focus, _focus_first, _ensure_focus_in, _plain_marks, _a11y_id,
@@ -63,14 +61,6 @@ def _image_fetch_allowed(appid):
             return False
         _IMAGE_INFLIGHT.add(appid)
         return True
-
-
-def _saved_music_volume():
-    return _clean_volume(cfg.get_music_volume())
-
-
-def _saved_music_enabled():
-    return _clean_enabled(cfg.get_music_enabled())
 
 
 def _update_candidates(installed, keys=None):
@@ -180,7 +170,7 @@ def _card_modes(keys, installed):
     return modes
 
 
-# VERSION is per install; the repo still tracks an old copy from 2026-05
+# VERSION is per install; the legacy music download is also local data.
 _PROTECTED = ("deckops.json", "VERSION", "assets/music/background.mp3")
 _HDR = {"User-Agent": "DeckOps"}
 
@@ -2074,26 +2064,6 @@ class ConfigureScreen(QWidget):
         self._refresh_cap_btn()
         gcol.addSpacing(4)
         _status(gcol, "tweaks")
-        gcol.addSpacing(6)
-        gcol.addWidget(_lbl(tr("Background music"), FONT_BODY, C_DIM, align=Qt.AlignmentFlag.AlignLeft))
-        mr = QHBoxLayout(); mr.setSpacing(12)
-        self._music_on = _saved_music_enabled()
-        music_volume = _saved_music_volume()
-        self._music_toggle = _btn(
-            "Music: ON" if self._music_on else "Music: OFF",
-            C_IW if self._music_on else C_DARK_BTN,
-            size=FONT_ACTION, h=BTN_MIN_H,
-        )
-        self._music_toggle.setFixedWidth(140)
-        self._music_toggle.clicked.connect(self._toggle_music)
-        self._vol_slider = QSlider(Qt.Orientation.Horizontal); self._vol_slider.setRange(0,100)
-        self._vol_slider.setValue(int(round(music_volume*100)))
-        self._vol_slider.setAccessibleName(tr("Music volume"))
-        self._vol_label = _lbl(tr(f"{self._vol_slider.value()}%"), FONT_BODY, C_DIM, wrap=False)
-        self._vol_label.setFixedWidth(44)
-        self._vol_slider.valueChanged.connect(self._set_volume)
-        mr.addWidget(self._music_toggle); mr.addWidget(self._vol_slider,stretch=1); mr.addWidget(self._vol_label)
-        gcol.addLayout(mr)
         gcol.addStretch()
 
         # ── Support ───────────────────────────────────────────────────────
@@ -2225,7 +2195,6 @@ class ConfigureScreen(QWidget):
                 self._old_prefix_btn, self._shader_btn,
                 self._name_input, self._save_name_btn, self._deadzone_btn, self._auto_deadzone_btn,
                 self._fps_btn, self._cap_btn,
-                self._music_toggle, self._vol_slider,
                 self._update_btn] + self._support_panel.findChildren(QPushButton)[1:] + \
                self._danger_panel.findChildren(QPushButton)
 
@@ -2290,8 +2259,6 @@ class ConfigureScreen(QWidget):
         # Land on the first section action, not on Back (which Qt may pick
         # while the previous screen's focused widget is hidden)
         _focus_first(self.focus_target())
-        # Sync music toggle with the persistent control, if it changed outside Settings.
-        self._sync_music_toggle()
         self._sync_auto_deadzone()
         self._sync_ui_scale()
         self._sync_accessibility()
@@ -2444,70 +2411,6 @@ class ConfigureScreen(QWidget):
                    ("ON. The defaults are applied when Game Library opens."
                     if cfg.get_auto_deadzone() else
                     "OFF. The current values and Re-apply Deadzone still work."))
-
-    def _sync_music_toggle(self):
-        self._music_on = _saved_music_enabled()
-        text = "Music: ON" if self._music_on else "Music: OFF"
-        self._music_toggle.setText(text)
-        self._music_toggle.setAccessibleName(text)
-        self._music_toggle.setStyleSheet(
-            _button_style(C_IW if self._music_on else C_DARK_BTN))
-
-    def _reload_saved_settings(self):
-        """Show what deckops.json holds now (after Reset Config): the music
-        controls and the FPS-limit button kept the wiped values."""
-        timer = getattr(self, "_vol_save", None)
-        if timer is not None:
-            timer.stop()        # a pending save would write the old slider value back
-        _reload_audio_settings()
-        volume = int(round(_saved_music_volume() * 100))
-        self._vol_slider.blockSignals(True)
-        try:
-            self._vol_slider.setValue(volume)
-        finally:
-            self._vol_slider.blockSignals(False)
-        self._vol_label.setText(tr(f"{volume}%"))
-        self._sync_music_toggle()
-        self._refresh_cap_btn()
-        window = self.window()
-        if hasattr(window, "_sync_mute_button"):
-            window._muted = not self._music_on
-            window._sync_mute_button()
-
-    def _toggle_music(self):
-        _set_audio_enabled(not self._music_on)
-        if _saved_music_enabled():
-            _start_audio()
-        else:
-            _kill_audio()
-        self._sync_music_toggle()
-        window = self.window()
-        if hasattr(window, "_sync_mute_button"):
-            window._muted = not self._music_on
-            window._sync_mute_button()
-
-    def _set_volume(self, val):
-        self._vol_label.setText(tr(f"{val}%"))
-        _set_audio_volume(val / 100.0, persist=False)
-        # One save once the slider rests, not a config write per step of a drag
-        timer = getattr(self, "_vol_save", None)
-        if timer is None:
-            timer = self._vol_save = QTimer(self)
-            timer.setSingleShot(True)
-            timer.setInterval(400)
-            timer.timeout.connect(self._persist_volume)
-        timer.start()
-
-    def _persist_volume(self):
-        cfg.set_music_volume(self._vol_slider.value() / 100.0)
-
-    def hideEvent(self, event):
-        # Leaving the screen inside the 400 ms window must not lose the last value
-        timer = getattr(self, "_vol_save", None)
-        if timer is not None and timer.isActive():
-            timer.stop()
-            self._persist_volume()
-        super().hideEvent(event)
 
     def _settings_task(self, s):
         """
@@ -3046,7 +2949,6 @@ class ConfigureScreen(QWidget):
             st.setText(tr("✗  Could not launch uninstaller: {p0}", p0=error))
             return
         # Close DeckOps — the uninstaller will remove our files
-        _kill_audio()
         QApplication.instance().quit()
 
     # ── Update check ────────────────────────────────────────────────────────
@@ -3280,7 +3182,6 @@ class ConfigureScreen(QWidget):
             self._update_pd.setValue(100); self._update_pd.setLabelText(text)
             self._update_status.setText(text)
             self._update_status.setStyleSheet(f"color:{C_IW};")
-            _kill_audio()
             QTimer.singleShot(1000, self._relaunch)
         elif kind == "ROLLBACK":
             self._update_pd.close()
@@ -3288,7 +3189,6 @@ class ConfigureScreen(QWidget):
             self._update_btn.setEnabled(False)
             QMessageBox.critical(self, tr("DeckOps update needs recovery"),
                 tr("{p0}\n\nDeckOps will close to avoid using a partial update. Open it again to retry recovery. Your data has been kept; contact DeckOps support if it still cannot open.", p0=text))
-            _kill_audio()
             QApplication.instance().quit()
         else:
             # FAIL or CANCELLED
@@ -3370,7 +3270,7 @@ class ConfigureScreen(QWidget):
         library = get_screen(self.stack, "ManagementScreen")
         if library is not None:
             library.installed = {}
-        self._reload_saved_settings()
+        self._refresh_cap_btn()
         st.setText(tr("Config wiped. Restarting setup..."))
         QTimer.singleShot(1500, lambda: go_to(self.stack, "BootstrapScreen"))
 

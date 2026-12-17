@@ -11,19 +11,17 @@ All screen classes are imported from split modules:
 
 import sys, os
 
-from qt import QApplication, QMainWindow, QStackedWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QProgressBar, QWidget, QMessageBox, QStatusBar
-from qt import Qt, QTimer, QIcon
+from qt import QApplication, QMainWindow, QStackedWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QWidget, QMessageBox, QStatusBar
+from qt import QTimer, QIcon
 
 import config as cfg
 import inhibit
 from identity import APP_TITLE
 
 from ui_constants import (
-    C_CARD, C_DIM, C_DARK_BTN, C_FOCUS, C_LINE, C_TEXT, font, _lbl, _title_block,
-    _load_font, _app_style, _start_audio, _kill_audio,
-    _set_audio_enabled, _clean_enabled,
-    go_to, get_screen, screen_title, install_controller_nav, _ensure_focus_in,
-    FONT_BODY, FOCUS_RING_W, BTN_MIN_H, PROJECT_ROOT,
+    C_CARD, C_DIM, C_LINE, font, _lbl, _title_block, _load_font, _app_style,
+    go_to, screen_title, install_controller_nav, _ensure_focus_in,
+    FONT_BODY, PROJECT_ROOT,
 )
 
 from ui_setup import SetupFlowScreen
@@ -53,7 +51,6 @@ class BootstrapScreen(QWidget):
         # (a second _bootstrap.run thread would race it)
         if e.spontaneous():
             return
-        _start_audio()
         # Game artwork is optional and ManagementCard fetches it as needed.
         # Waiting for every remote image here kept offline users on the splash
         # screen through repeated network timeouts before they could use DeckOps.
@@ -111,10 +108,8 @@ class DeckOpsWindow(QMainWindow):
 
         self.stack.setCurrentIndex(0)
 
-        # A compact status strip owns the persistent music control. Unlike the
-        # old floating button it never covers a wizard action or a result card.
+        # Keep the screen title and optional debug label below the active screen.
         strip = QStatusBar(self)
-        strip.setFixedHeight(BTN_MIN_H + 4)     # room for the music button
         strip.setSizeGripEnabled(False)
         strip.setStyleSheet(
             f"QStatusBar{{background:{C_CARD};border-top:1px solid {C_LINE};}}"
@@ -128,41 +123,11 @@ class DeckOpsWindow(QMainWindow):
         strip.addPermanentWidget(self._dbg_label)
         self._dbg_label.setVisible(os.environ.get("DECKOPS_DEBUG") == "1")
 
-        self._muted = not _clean_enabled(cfg.get_music_enabled())
-        self._mute_btn = QPushButton(self)
-        self._mute_btn.setFixedSize(124, BTN_MIN_H)
-        self._mute_btn.setFont(font(FONT_BODY, bold=True))
-        self._mute_btn.setStyleSheet(
-            f"QPushButton{{background:{C_DARK_BTN};color:{C_TEXT};"
-            f"border:{FOCUS_RING_W}px solid {C_LINE};border-radius:6px;padding:0 8px;}}"
-            f"QPushButton:hover{{border-color:{C_DIM};}}"
-            f"QPushButton:focus{{border:{FOCUS_RING_W}px solid {C_FOCUS};}}")
-        self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        # Reachable with Tab / D-pad, but a click or tap must not park focus on
-        # it: it used to be the first focus on every screen, so A toggled music.
-        self._mute_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self._mute_btn.setAutoDefault(True)
-        self._mute_btn.clicked.connect(self._toggle_mute)
-        strip.addPermanentWidget(self._mute_btn)
-        self._sync_mute_button()
         self.stack.currentChanged.connect(self._update_dbg_label)
         self.stack.currentChanged.connect(self._land_focus)
         self._update_dbg_label(0)
         # Controller (D-pad / A / B) navigation for the whole app
         install_controller_nav(QApplication.instance(), scope=self)
-        QApplication.instance().focusChanged.connect(self._focus_moved)
-
-    def _focus_moved(self, old, new):
-        # When the focused widget is hidden (a setup step swapped out, a button
-        # hidden after use) Qt passes focus to the next widget in the chain, and
-        # that was usually the music button, so A then toggled music. Send that
-        # fallback focus back into the current screen instead; a deliberate Tab /
-        # D-pad move onto the button (old still visible) is left alone.
-        try:
-            if new is self._mute_btn and (old is None or not old.isVisible()):
-                _ensure_focus_in(self.stack.currentWidget())
-        except RuntimeError:
-            pass
 
     def _land_focus(self, idx):
         # Screens may set their own focus (focus_target / _focus_first in showEvent);
@@ -176,27 +141,6 @@ class DeckOpsWindow(QMainWindow):
         self._screen_label.setText(title.upper())
         self.setWindowTitle(f"{title} - {APP_TITLE}")
         self._dbg_label.setText(f"[{idx}] {name}")
-        self._muted = not _clean_enabled(cfg.get_music_enabled())
-        self._sync_mute_button()
-
-    def _sync_mute_button(self):
-        self._mute_btn.setText("Music: Off" if self._muted else "Music: On")
-        label = "Unmute music" if self._muted else "Mute music"
-        self._mute_btn.setToolTip(label)
-        self._mute_btn.setAccessibleName(label)
-
-    def _toggle_mute(self):
-        self._muted = not self._muted
-        if self._muted:
-            _kill_audio()
-            _set_audio_enabled(False)
-        else:
-            _set_audio_enabled(True)
-            _start_audio()
-        self._sync_mute_button()
-        settings = get_screen(self.stack, "ConfigureScreen")
-        if settings is not None:
-            settings._sync_music_toggle()
 
     def closeEvent(self, e):
         # Workers are daemon threads: quitting mid-install killed them in the
@@ -211,7 +155,6 @@ class DeckOpsWindow(QMainWindow):
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             e.ignore()
             return
-        _kill_audio()
         try:
             from proc import terminate_all
             terminate_all()

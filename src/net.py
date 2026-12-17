@@ -96,7 +96,7 @@ class DownloadStalled(DownloadDeadline):
 
 
 class NetworkOperation:
-    """Shared cancellation + total-deadline + stall token for downloads and DNS."""
+    """Operation-wide cancellation/deadline with a separate stall clock per transfer."""
 
     def __init__(self, cancel_event=None, total_seconds=None, stall_seconds=90):
         self.event = cancel_event or threading.Event()
@@ -104,6 +104,13 @@ class NetworkOperation:
         self.stall_seconds = stall_seconds
         self.last_progress = time.monotonic()
         self._lock = threading.Lock()
+
+    def for_transfer(self):
+        # A user prompt, subprocess, or another transfer may take longer than
+        # the stall allowance. Only time spent on this transfer counts here.
+        transfer = NetworkOperation(cancel_event=self.event, stall_seconds=self.stall_seconds)
+        transfer.deadline = self.deadline
+        return transfer
 
     def cancel(self):
         self.event.set()
@@ -235,6 +242,7 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
     if token is None:
         token = _operation_token.get()
     if token is not None:
+        token = token.for_transfer()
         token.check()
     if not digest:
         _log.debug("downloading %s with no digest to check", url)
@@ -368,6 +376,8 @@ def download(url: str, dest: str, on_progress=None, label: str = "",
                                 except OSError:
                                     pass
                         chunk = r.read(CHUNK)
+                        if token is not None:
+                            token.check()
                         if not chunk:
                             break
                         if token is not None:

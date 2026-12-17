@@ -4270,8 +4270,8 @@ echo ""
 # Last on purpose: if any step above fails, DeckOps and its config are
 # still on disk and the uninstaller can simply be run again.
 info "Stopping any leftover DeckOps audio..."
-# Only the mpv older DeckOps versions started for their music (DeckOps now
-# plays it itself); a plain "mpv" match also killed the user's own players.
+# Stop only the music process started by a legacy DeckOps install.
+# A plain "mpv" match also killed the user's own players.
 pkill -f "mpv.*$INSTALL_DIR/assets/music" 2>/dev/null && success "mpv stopped" || skip "No audio process found"
 # Offline Mode's local bot servers run as systemd user units from ~/.local/share/deckops
 systemctl --user stop 'deckops-lan-*' 2>/dev/null && success "Offline servers stopped" || skip "No offline server running"

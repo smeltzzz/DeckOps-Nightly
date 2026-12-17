@@ -106,10 +106,9 @@ class _Base(unittest.TestCase):
     def window(self):
         """The real main window at 1280x800, with the status bar it reserves."""
         import ui_qt
-        for p in (patch.object(ui_qt.BootstrapScreen, "_proceed", lambda *a: None),
-                  patch.object(ui_qt, "_start_audio", lambda *a: None)):
-            p.start()
-            self.addCleanup(p.stop)
+        p = patch.object(ui_qt.BootstrapScreen, "_proceed", lambda *a: None)
+        p.start()
+        self.addCleanup(p.stop)
         prev = _APP.styleSheet(), _APP.font()
         self.addCleanup(_APP.setStyleSheet, prev[0])
         self.addCleanup(_APP.setFont, prev[1])

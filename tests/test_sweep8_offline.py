@@ -54,36 +54,34 @@ class PrivateIntentAndGamepadTests(unittest.TestCase):
     def test_xinput_disconnect_error_and_controller_switch_release_held_buttons(self):
         fired = []
         poller = launcher.GamepadPoller(*([lambda: None] * 4),
-                                       lambda: fired.append("A"), lambda: fired.append("B"),
-                                       lambda: fired.append("Y"))
+                                       lambda: fired.append("A"), lambda: fired.append("B"))
         try:
             state = lambda buttons: SimpleNamespace(Gamepad=SimpleNamespace(wButtons=buttons))
             with patch.object(launcher, "XInput", create=True) as xi:
                 xi.get_connected.return_value = [True, False, False, False]
-                xi.get_state.return_value = state(poller.BTN_A | poller.BTN_Y)
+                xi.get_state.return_value = state(poller.BTN_A | 0x8000)  # Y has no action
                 poller._poll()
                 poller._poll()
-                self.assertEqual(fired, ["A", "Y"])
+                self.assertEqual(fired, ["A"])
                 xi.get_connected.return_value = [False] * 4
                 poller._poll()
                 xi.get_connected.return_value = [True, False, False, False]
                 poller._poll()
-                self.assertEqual(fired, ["A", "Y", "A", "Y"])
+                self.assertEqual(fired, ["A", "A"])
                 xi.get_state.side_effect = OSError("controller lost")
                 poller._poll()
                 xi.get_state.side_effect = None
                 poller._poll()
-                self.assertEqual(fired[-2:], ["A", "Y"])
-                self.assertEqual(len(fired), 6)
+                self.assertEqual(fired, ["A", "A", "A"])
                 xi.get_connected.return_value = [False, True, False, False]
+                poller._poll()
+                self.assertEqual(fired, ["A", "A", "A", "A"])
                 xi.get_state.return_value = state(poller.BTN_B)
                 poller._poll()
-                self.assertEqual(fired[-1], "B")
                 poller.stop()
                 poller._poll()
-                self.assertEqual(fired[-1], "B")
                 poller._poll()
-                self.assertEqual(fired[-1], "B")
+                self.assertEqual(fired, ["A", "A", "A", "A", "B", "B"])
         finally:
             poller.stop()
 

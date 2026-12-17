@@ -54,7 +54,7 @@ class ConfigProcessTests(unittest.TestCase):
                 "import config\n"
                 f"config.CONFIG_PATH = {str(self.path)!r}\n"
                 "print('ready', flush=True)\n"
-                "config.set_music_enabled(False)\n"
+                "config.set_auto_deadzone(False)\n"
                 "print('done', flush=True)\n")
         child = None
         try:
@@ -75,7 +75,7 @@ class ConfigProcessTests(unittest.TestCase):
         self.assertEqual(child.returncode, 0, err)
         self.assertIn("done", out)
         self.assertEqual(config.get_player_name(), "After")
-        self.assertFalse(config.get_music_enabled())
+        self.assertFalse(config.get_auto_deadzone())
 
 
 class InstallTransactionTests(unittest.TestCase):

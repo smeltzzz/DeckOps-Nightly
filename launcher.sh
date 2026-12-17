@@ -309,7 +309,7 @@ stage_and_apply_update() {
             ENCODED_PATH=$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$filepath") \
                 || { FAILED=1; break; }
             # Stall limits as for the full archive: a fixed 120 s cap failed a large
-            # file (the offline launcher, music) on every slow connection.
+            # file (such as the offline launcher) on every slow connection.
             if ! curl -q -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 1800 \
                 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$REMOTE_SHA/$ENCODED_PATH" \
                 -o "$UPDATE_DIR/files/$filepath" || \

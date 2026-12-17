@@ -55,7 +55,6 @@ if [ "$BRANCH" != "$EXPECTED_BRANCH" ]; then
     VENV_PYTHON="$VENV_DIR/bin/python3"
     ENTRY_POINT="$INSTALL_DIR/src/main.py"
     ICON_PATH="$INSTALL_DIR/assets/images/icon.png"
-    MUSIC_DIR="$INSTALL_DIR/assets/music"
     APP_TITLE="DeckOps Nightly"
     DESKTOP_COMMENT="DeckOps Nightly — Experimental build"
     BUILD_FALLBACK="nightly"
@@ -68,9 +67,6 @@ fi
 # installer downloaded and installed upstream instead.
 GITHUB_USER="smeltzzz"
 GITHUB_REPO="DeckOps-Nightly"
-
-MUSIC_URL="https://archive.org/download/adrenaline-klickaud/Adrenaline_KLICKAUD.mp3"
-MUSIC_FILE="background.mp3"
 
 # ── header ────────────────────────────────────────────────────────────────────
 echo ""
@@ -243,29 +239,7 @@ else
     warn "Could not write build info; Settings will not show the build."
 fi
 
-# ── step 4: download background music ────────────────────────────────────────
-info "Downloading background music..."
-
-mkdir -p "$MUSIC_DIR"
-
-if [ ! -f "$MUSIC_DIR/$MUSIC_FILE" ]; then
-    # Into a .part file, moved into place only once curl finished. Straight into
-    # background.mp3, a dropped connection left a cut-off file that the check above then
-    # treated as "already present" on every later install, so the music stayed broken.
-    # Stall limits as for the archive: the music is optional and must not hang the install.
-    MUSIC_PART="$MUSIC_DIR/$MUSIC_FILE.part"
-    if curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 1024 --speed-time 60 "$MUSIC_URL" -o "$MUSIC_PART" \
-            && mv -f "$MUSIC_PART" "$MUSIC_DIR/$MUSIC_FILE"; then
-        success "Background music downloaded."
-    else
-        rm -f "$MUSIC_PART"
-        warn "Could not download background music — app will run without it."
-    fi
-else
-    success "Background music already present."
-fi
-
-# ── step 5: set up Python venv + install packages ────────────────────────────
+# ── step 4: set up Python venv + install packages ────────────────────────────
 info "Setting up Python environment..."
 
 # A venv folder can exist and still be unusable: after a SteamOS Python
@@ -317,7 +291,7 @@ if [ "$QT6_OK" = 0 ] && ! "$VENV_PYTHON" -c "from PyQt5.QtWidgets import QApplic
     success "PyQt5 installed."
 fi
 
-# ── step 6: .desktop entry ────────────────────────────────────────────────────
+# ── step 5: .desktop entry ────────────────────────────────────────────────────
 info "Creating application shortcut..."
 
 mkdir -p "$(dirname "$DESKTOP_FILE")"
@@ -350,7 +324,7 @@ else
     warn "Could not create the app launcher shortcut ($DESKTOP_FILE); start DeckOps with: bash \"$INSTALL_DIR/launcher.sh\""
 fi
 
-# ── step 7: sweep stale plut_lan.sh sidecars ─────────────────────────────────
+# ── step 6: sweep stale plut_lan.sh sidecars ─────────────────────────────────
 # Pre-Pass-1 installs wrote <gametag>plut_lan.sh into game install dirs at
 # install time (OLED offline-mode plumbing). Pass 1 stopped creating them but
 # left existing files on disk. Sweep all known Steam libraries (internal +
@@ -407,7 +381,7 @@ else
     success "No stale plut_lan.sh sidecars found."
 fi
 
-# ── step 8: confirm the version committed with the files ─────────────────────
+# ── step 7: confirm the version committed with the files ─────────────────────
 if [ "$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")" != "$INSTALLED_VERSION" ]; then
     die "DeckOps version does not match the installed files; please retry the install."
 elif [ -n "$INITIAL_SHA" ]; then
@@ -422,7 +396,7 @@ if command -v flock >/dev/null 2>&1; then
     exec 8>&-
 fi
 
-# ── step 9: done ─────────────────────────────────────────────────────────────
+# ── step 8: done ─────────────────────────────────────────────────────────────
 echo ""
 echo -e "${GREEN}${BOLD}  Download Complete! Welcome to DeckOps.${CLEAR}"
 echo ""

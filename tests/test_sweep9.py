@@ -123,9 +123,7 @@ class ControllerUxTests(unittest.TestCase):
         scr._scanning = False
         self.assertTrue(ui_install.SetupScreen.escape_allowed(scr))
 
-    def test_music_button_meets_minimum_height(self):
-        src = (ROOT / "src" / "ui_qt.py").read_text(encoding="utf-8")
-        self.assertIn("setFixedSize(124, BTN_MIN_H)", src)
+    def test_minimum_button_height(self):
         self.assertGreaterEqual(uc.BTN_MIN_H, 44)
 
 

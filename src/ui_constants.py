@@ -15,7 +15,7 @@ from qt import (
     QAbstractButton, QLineEdit, QPlainTextEdit, QTextEdit, QSlider,
     QScrollArea, QSizePolicy, QStackedWidget,
 )
-from qt import Qt, pyqtSignal, QObject, QUrl, QT6, QTimer, QEvent
+from qt import Qt, pyqtSignal, QObject, QTimer, QEvent
 from qt import QFont, QFontDatabase, QKeyEvent
 
 import config as cfg
@@ -36,7 +36,6 @@ from steam_common import PROJECT_ROOT
 FONTS_DIR    = os.path.join(PROJECT_ROOT, "assets", "fonts")
 HEADERS_DIR  = os.path.join(PROJECT_ROOT, "assets", "images", "headers")
 HEROES_DIR   = os.path.join(PROJECT_ROOT, "assets", "images", "heroes")
-MUSIC_PATH   = os.path.join(PROJECT_ROOT, "assets", "music", "background.mp3")
 LOG_DIR      = os.path.join(PROJECT_ROOT, "logs")
 LOG_PATH     = os.path.join(LOG_DIR, "install.log")
 
@@ -315,95 +314,6 @@ SP_IMAGE_URLS = {
 IMG_RATIO = 1.5
 CARD_COLS  = 5
 CARD_MAX_W = 187
-
-MUSIC_URL = "https://archive.org/download/adrenaline-klickaud/Adrenaline_KLICKAUD.mp3"
-
-
-# ── Audio ─────────────────────────────────────────────────────────────────────
-
-def _clean_volume(value, default: float = 0.4) -> float:
-    """A usable 0.0-1.0 volume from whatever deckops.json holds. A hand-edited
-    or damaged value (null, text, NaN, 7) otherwise crashed the Settings screen
-    on every start (int(None * 100)) and silently muted the player."""
-    if isinstance(value, bool):
-        return default
-    try:
-        vol = float(value)
-    except (TypeError, ValueError):
-        return default
-    if vol != vol:          # NaN
-        return default
-    return max(0.0, min(1.0, vol))
-
-
-def _clean_enabled(value, default: bool = True) -> bool:
-    return value if isinstance(value, bool) else default
-
-
-def saved_music_volume() -> float:
-    return _clean_volume(cfg.get_music_volume())
-
-
-def saved_music_enabled() -> bool:
-    return _clean_enabled(cfg.get_music_enabled())
-
-
-_music_volume  = saved_music_volume()
-_music_enabled = saved_music_enabled()
-
-_player = None
-
-# Qt's media player; PyQt6 wheels bundle FFmpeg for mp3. PyQt5 would need
-# system GStreamer plugins, so the PyQt5 fallback plays no music.
-def _kill_audio():
-    if _player:
-        _player.stop()
-
-def _start_audio():
-    global _player
-    if not _music_enabled or not QT6 or not os.path.exists(MUSIC_PATH):
-        return
-    try:
-        from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
-        if _player is None:
-            _player = QMediaPlayer(); _player.setAudioOutput(QAudioOutput(_player))
-            _player.setSource(QUrl.fromLocalFile(MUSIC_PATH)); _player.setLoops(QMediaPlayer.Loops.Infinite)
-        _player.audioOutput().setVolume(_music_volume)
-        if _player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
-            _player.play()
-    except Exception:
-        _log.debug("audio start failed", exc_info=True)
-
-def _set_audio_volume(vol: float, persist: bool = True):
-    """Apply the music volume; persist=False for a slider drag, which saves once when
-    it settles instead of rewriting deckops.json on every step."""
-    global _music_volume
-    _music_volume = vol
-    if persist:
-        cfg.set_music_volume(vol)
-    if _player:
-        _player.audioOutput().setVolume(vol)
-
-def _set_audio_enabled(enabled: bool):
-    global _music_enabled
-    _music_enabled = enabled
-    cfg.set_music_enabled(enabled)
-
-def _reload_audio_settings():
-    """Re-read the saved music settings (after Reset Config wiped them). The
-    module copies kept the old choice: with music turned off, a reset left the
-    window saying "Music: On" while _start_audio, which reads the copy, stayed
-    silent."""
-    global _music_volume, _music_enabled
-    _music_volume = saved_music_volume()
-    _music_enabled = saved_music_enabled()
-    if _player:
-        try:
-            _player.audioOutput().setVolume(_music_volume)
-        except Exception:
-            _log.debug("audio volume reload failed", exc_info=True)
-    if not _music_enabled:
-        _kill_audio()
 
 
 # ── UI helpers ────────────────────────────────────────────────────────────────
@@ -1089,8 +999,8 @@ def _ensure_focus_in(screen):
 def _consumes_arrows(widget, key) -> bool:
     """Keep editing/scrolling keys, but leave a D-pad exit from focused inputs.
 
-    A controller has no Tab key: a name field, horizontal volume slider or
-    read-only log otherwise traps focus until the player backs out of the page.
+    A controller has no Tab key: a name field, slider or read-only log
+    otherwise traps focus until the player backs out of the page.
     """
     if isinstance(widget, QAbstractButton):
         return False

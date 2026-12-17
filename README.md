@@ -68,7 +68,7 @@ Plutonium Offline uses a separate instance of Plutonium. It does not interact wi
    - **First time:** DeckOps installs and launches automatically.
    - **Already installed:** A menu appears with Launch and Uninstall options.
 
-DeckOps checks for updates when you launch it. An existing installation can still open without internet. Updates normally download only changed files; if the change list cannot be verified, DeckOps downloads a complete update instead. Your config, logs, and music are preserved. If an update is interrupted, reopen DeckOps to restore the previous version before trying again.
+DeckOps checks for updates when you launch it. An existing installation can still open without internet. Updates normally download only changed files; if the change list cannot be verified, DeckOps downloads a complete update instead. Your config and logs are preserved. If an update is interrupted, reopen DeckOps to restore the previous version before trying again.
 
 ---
 
@@ -109,7 +109,6 @@ Supported game modes receive `gpad_stick_deadzone_min "0.05"` and `gpad_stick_de
 
 | Option | What it does |
 |---|---|
-| Background Music | Plays music inside DeckOps. Turn it on or off and set the volume. |
 | Controller Profiles | **Re-apply Controller Layout** assigns the bundled Steam Deck layout to DeckOps games and shortcuts. Closes Steam; other controller types are untouched. |
 | Controller Deadzone | Holds 0.05 minimum and 0.00 maximum defaults. Automatic application when Game Library opens can be turned off in Game tweaks; **Re-apply Deadzone** still patches existing configs without replacing other settings. |
 | Shortcuts | **Repair Shortcuts** re-adds any missing DeckOps shortcuts and repairs the launch menus and launch options of your games. Closes Steam. |

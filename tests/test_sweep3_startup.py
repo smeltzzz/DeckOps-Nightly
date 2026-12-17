@@ -1,12 +1,9 @@
 """Regressions for the third sweep of the startup, install and launch files:
-install.sh downloads (stalls, cut-off music file), the desktop-entry bootstrap and
+install.sh downloads, the desktop-entry bootstrap and
 config.reset() racing a setter."""
 
 import json
 import os
-import shutil
-import stat
-import subprocess
 import sys
 import tempfile
 import threading
@@ -23,14 +20,6 @@ def _text(name):
     return (ROOT / name).read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
-def _music_block():
-    """The 'step 4' section of install.sh, as it would run."""
-    text = _text("install.sh")
-    start = text.index("# ── step 4")
-    end = text.index("# ── step 5")
-    return text[start:end]
-
-
 class InstallDownloadTests(unittest.TestCase):
     def test_archive_download_gives_up_on_a_dead_connection(self):
         text = _text("install.sh")
@@ -42,50 +31,9 @@ class InstallDownloadTests(unittest.TestCase):
         self.assertIn("--speed-limit", call)
         self.assertIn("--speed-time", call)
 
-    def _run_music_step(self, rc):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp, True)
-        bin_dir = tmp / "bin"
-        bin_dir.mkdir()
-        fake = bin_dir / "curl"
-        fake.write_text(
-            "#!/bin/bash\n"
-            'echo "$@" >> "$CURL_LOG"\n'
-            "out=\n"
-            'while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
-            'printf "cut-off" > "$out"\n'
-            'exit "$FAKE_CURL_RC"\n')
-        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
-        music = tmp / "music"
-        script = tmp / "step4.sh"
-        script.write_text(
-            'info() { :; }; success() { echo "OK: $1"; }; warn() { echo "WARN: $1"; }\n'
-            f'MUSIC_DIR="{music}"; MUSIC_FILE=background.mp3; MUSIC_URL=https://example.invalid/a.mp3\n'
-            + _music_block())
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
-               "CURL_LOG": str(tmp / "curl.log"), "FAKE_CURL_RC": str(rc)}
-        result = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return music, result.stdout, (tmp / "curl.log").read_text()
-
-    def test_cut_off_music_download_is_not_left_as_the_music_file(self):
-        if not (sys.platform == "linux" and shutil.which("bash")):
-            self.skipTest("requires Linux bash")
-        music, out, log = self._run_music_step(18)      # curl: transfer ended early
-        self.assertIn("WARN", out)
-        # "already present" would have kept a truncated file for every later install
-        self.assertFalse((music / "background.mp3").exists())
-        self.assertEqual(list(music.iterdir()), [])
-        self.assertIn("--connect-timeout", log)
-        self.assertIn("--speed-limit", log)
-
-    def test_finished_music_download_is_moved_into_place(self):
-        if not (sys.platform == "linux" and shutil.which("bash")):
-            self.skipTest("requires Linux bash")
-        music, out, _ = self._run_music_step(0)
-        self.assertIn("OK: Background music downloaded.", out)
-        self.assertEqual((music / "background.mp3").read_bytes(), b"cut-off")
-        self.assertFalse((music / "background.mp3.part").exists())
+    def test_installer_does_not_fetch_background_music(self):
+        self.assertNotIn("background.mp3", _text("install.sh"))
+        self.assertNotIn("MUSIC_URL", _text("install.sh"))
 
 
 class DesktopEntryTests(unittest.TestCase):

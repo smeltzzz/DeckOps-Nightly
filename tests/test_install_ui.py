@@ -560,8 +560,7 @@ class StyledSelectionUITests(unittest.TestCase):
         settings = Settings()
         with patch.object(ui_install, "cfg", settings), \
              patch.object(ui_constants, "cfg", settings), \
-             patch.object(ui_qt.BootstrapScreen, "showEvent"), \
-             patch.object(ui_qt, "_start_audio"):
+             patch.object(ui_qt.BootstrapScreen, "showEvent"):
             window = ui_qt.DeckOpsWindow()
             self.addCleanup(window.close)
             setup = ui_constants.get_screen(window.stack, "SetupScreen")

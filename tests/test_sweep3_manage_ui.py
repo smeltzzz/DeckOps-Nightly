@@ -33,25 +33,6 @@ else:
     Destination = None
 
 
-class VolumeSanitizingTests(unittest.TestCase):
-    @unittest.skipIf(ui_constants is None, "PyQt is not installed")
-    def test_unusable_saved_volumes_fall_back_and_usable_ones_are_clamped(self):
-        clean = ui_constants._clean_volume
-        for bad in (None, "loud", "", [], {}, float("nan"), True):
-            with self.subTest(bad=bad):
-                self.assertEqual(clean(bad), 0.4)
-        self.assertEqual(clean(7), 1.0)
-        self.assertEqual(clean(-3), 0.0)
-        self.assertEqual(clean("0.25"), 0.25)
-        self.assertEqual(clean(0.6), 0.6)
-
-    @unittest.skipIf(ui_constants is None, "PyQt is not installed")
-    def test_saved_music_flag_must_be_a_real_boolean(self):
-        self.assertTrue(ui_constants._clean_enabled(None))
-        self.assertTrue(ui_constants._clean_enabled("yes"))
-        self.assertFalse(ui_constants._clean_enabled(False))
-
-
 @unittest.skipIf(QApplication is None, "PyQt is not installed")
 class ManageSweepTests(unittest.TestCase):
     @classmethod
@@ -84,46 +65,16 @@ class ManageSweepTests(unittest.TestCase):
         self.stack.addWidget(self.settings)
         self.addCleanup(self.stack.close)
 
-    # ── settings read from deckops.json ────────────────────────────────────
+    def test_reset_config_resyncs_fps_cap_with_the_wiped_config(self):
+        self.state["dxvk_frame_cap"] = False
+        self.settings._refresh_cap_btn()
+        self.assertIn("Off", self.settings._cap_btn.text())
 
-    def test_settings_screen_survives_a_damaged_saved_volume(self):
-        for bad in (None, "loud", float("nan")):
-            with self.subTest(bad=bad), \
-                 patch.object(ui_manage.cfg, "get_music_volume", return_value=bad), \
-                 patch.object(ui_manage.cfg, "get_music_enabled", return_value="maybe"):
-                screen = ui_manage.ConfigureScreen(self.stack)
-                self.assertEqual(screen._vol_slider.value(), 40)
-                self.assertEqual(screen._vol_label.text(), "40%")
-                self.assertTrue(screen._music_on)
-
-    # ── Reset Config and the music/FPS controls ───────────────────────────
-
-    def test_reset_config_resyncs_music_and_fps_controls_with_the_wiped_config(self):
-        old = (ui_constants._music_enabled, ui_constants._music_volume)
-        self.addCleanup(lambda: setattr(ui_constants, "_music_enabled", old[0]))
-        self.addCleanup(lambda: setattr(ui_constants, "_music_volume", old[1]))
-        ui_constants._music_enabled = False          # the player had turned music off
-        self.settings._music_on = False
-        self.settings._vol_slider.setValue(90)
-        mute_sync = MagicMock()
-        self.stack._sync_mute_button = mute_sync
-        self.state.update({"music_enabled": True, "music_volume": 0.7})   # what Reset leaves
-
-        with patch.object(ui_manage.cfg, "reset"), \
-             patch.object(ui_manage.cfg, "set_music_volume") as save_volume, \
+        with patch.object(ui_manage.cfg, "reset", side_effect=self.state.clear), \
              patch.object(ui_manage.QTimer, "singleShot"):
             self.settings._reset_deckops()
 
-        self.assertTrue(ui_constants._music_enabled)     # _start_audio would play again
-        self.assertAlmostEqual(ui_constants._music_volume, 0.7)
-        self.assertEqual(self.settings._vol_slider.value(), 70)
-        self.assertEqual(self.settings._vol_label.text(), "70%")
-        self.assertEqual(self.settings._music_toggle.text(), "Music: ON")
-        self.assertFalse(self.stack._muted)
-        mute_sync.assert_called()
-        # re-showing the saved value is not a user change: it must not be saved back
-        save_volume.assert_not_called()
-        self.assertFalse(self.settings._vol_save.isActive())
+        self.assertIn("On", self.settings._cap_btn.text())
 
     def test_reset_config_is_refused_while_a_task_is_running(self):
         self.busy.return_value = "DeckOps is changing Steam settings"

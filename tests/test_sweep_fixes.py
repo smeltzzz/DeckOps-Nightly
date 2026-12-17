@@ -554,39 +554,67 @@ class PlutoniumUpdateCaseTests(unittest.TestCase):
 
 
 class SpModStagingTests(unittest.TestCase):
-    def _install(self, root, fail_on=None):
+    def _install(self, root, game_key="iw4sp", fail_on=None):
+        import zipfile
         import sp_mod
 
-        def download(url, dest, on_progress=None, label="", **kw):
-            if fail_on and dest.endswith(fail_on):
-                raise IOError(f"{fail_on} failed")
-            Path(dest).write_bytes(b"new " + os.path.basename(dest).encode())
+        release = ("https://example.invalid/download/v0.1.3/iw-pad.zip", "sha256:" + "a" * 64)
         digests = {src: "sha1:" + "a" * 40
-                   for src, _ in sp_mod._SP_MOD_CONFIG["iw4sp"]["cdn_files"]}
+                   for src, _ in sp_mod._SP_MOD_CONFIG[game_key]["cdn_files"]}
+
+        def download(url, dest, on_progress=None, label="", **kw):
+            name = Path(dest).name
+            if name == fail_on:
+                raise IOError(f"{fail_on} failed")
+            if name == "iw-pad.zip":
+                self.assertEqual((url, kw["digest"]), release)
+                with zipfile.ZipFile(dest, "w") as zf:
+                    for name in ("iw-pad.exe", "iw-pad.dll", "iw-pad32.dll"):
+                        zf.writestr(name, b"new " + name.encode())
+                    zf.writestr("classic/zz_iwpad.iwd", b"menu")
+            else:
+                self.assertEqual(kw["digest"], digests[url.removeprefix(sp_mod._CDN_BASE + "/")])
+                Path(dest).write_bytes(b"new " + name.encode())
+
         with patch.object(sp_mod, "cdn_digests", return_value=digests), \
+             patch.object(sp_mod, "github_asset", return_value=release) as asset, \
              patch.object(sp_mod, "download", side_effect=download), \
-             patch.object(sp_mod, "_fetch_iw_pad"):
-            sp_mod.install_sp_mod("iw4sp", str(root), source="own")
+             patch("config.set_iw_pad") as record, patch("wrapper.set_launch_options") as launch:
+            try:
+                sp_mod.install_sp_mod(game_key, str(root), source="own")
+            except Exception:
+                record.assert_not_called()
+                raise
+            asset.assert_called_once_with("GalvarinoDev/IW-Pad", "iw-pad.zip", timeout=30)
+            record.assert_called_once_with(game_key, {"tag": "v0.1.3", "digest": release[1]})
+            launch.assert_not_called()
 
-    def test_a_failed_second_download_leaves_the_first_file_untouched(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "data").mkdir()
-            (root / "iw4x-sp.exe").write_bytes(b"old client")
-            (root / "data" / "iw4sp.exe").write_bytes(b"old exe")
-            with self.assertRaisesRegex(IOError, "iw4sp.exe failed"):
-                self._install(root, fail_on="iw4sp.exe")
-            self.assertEqual((root / "iw4x-sp.exe").read_bytes(), b"old client")
-            self.assertEqual((root / "data" / "iw4sp.exe").read_bytes(), b"old exe")
-            self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".deckops_")], [])
+    def test_failed_download_leaves_both_alterware_and_iw_pad_untouched(self):
+        for fail_on in ("iw4sp.exe", "iw-pad.zip"):
+            with self.subTest(fail_on=fail_on), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "data").mkdir()
+                (root / "iw4x-sp.exe").write_bytes(b"old client")
+                (root / "data" / "iw4sp.exe").write_bytes(b"old exe")
+                (root / "iw-pad.exe").write_bytes(b"old launcher")
+                with self.assertRaisesRegex(IOError, f"{fail_on} failed"):
+                    self._install(root, fail_on=fail_on)
+                self.assertEqual((root / "iw4x-sp.exe").read_bytes(), b"old client")
+                self.assertEqual((root / "data" / "iw4sp.exe").read_bytes(), b"old exe")
+                self.assertEqual((root / "iw-pad.exe").read_bytes(), b"old launcher")
+                self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".deckops_")], [])
 
-    def test_success_replaces_the_whole_set(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self._install(root)
-            self.assertEqual((root / "iw4x-sp.exe").read_bytes(), b"new iw4x-sp.exe")
-            self.assertEqual((root / "data" / "iw4sp.exe").read_bytes(), b"new iw4sp.exe")
-            self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".deckops_")], [])
+    def test_success_installs_the_whole_set(self):
+        games = {"iw4sp": ("iw4x-sp.exe", "data/iw4sp.exe"),
+                 "iw5sp": ("iw5-mod.exe", "iw5mp_server.exe", "raw/scripts/sp/_cp.gsc")}
+        for game_key, files in games.items():
+            with self.subTest(game_key=game_key), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._install(root, game_key=game_key)
+                expected = {*files, "iw-pad.exe", "iw-pad.dll", "iw-pad32.dll"}
+                installed = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+                self.assertEqual(installed, {name: b"new " + Path(name).name.encode() for name in expected})
+                self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".deckops_")], [])
 
 
 class DesktopEntryTests(unittest.TestCase):

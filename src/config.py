@@ -51,8 +51,6 @@ DEFAULTS = {
     "depot_patched": {},         # legacy (read-only): pre-receipt downgrade flag (Ghosts/AW, removed); receipts now live in the game folder
     "game_source": None,         # "steam" or "own"
     "extra_scan_paths": [],      # Choose Folder picks: also scanned for own copies (find_all_games)
-    "music_enabled": True,       # background music on/off
-    "music_volume":  0.4,        # 0.0 to 1.0
     "auto_deadzone": True,       # apply DeckOps deadzone defaults when Library opens
     "ui_scale": 1.0,             # whole-interface scale: 1.0, 1.15 or 1.25
     "high_contrast": False,      # higher-contrast display palette (applies on restart)
@@ -174,6 +172,7 @@ def load() -> dict:
                 return copy.deepcopy(DEFAULTS)
             _unreadable = None
             merged = copy.deepcopy(DEFAULTS)
+            # Keep unknown keys (including retired preferences) on routine saves.
             merged.update(data)
             # A hand edit like {"setup_games": null} would make every setter and
             # getter that indexes into it raise: keep the default for those keys.
@@ -572,30 +571,6 @@ def get_auto_deadzone() -> bool:
 
 def set_auto_deadzone(enabled: bool):
     _set("auto_deadzone", bool(enabled))
-
-
-def get_music_enabled() -> bool:
-    """Returns True if background music is enabled."""
-    value = load().get("music_enabled", True)
-    return value if isinstance(value, bool) else True       # a hand edit like "no" is no switch
-
-
-def set_music_enabled(enabled: bool):
-    """Save background music on/off preference."""
-    _set("music_enabled", enabled)
-
-
-def get_music_volume() -> float:
-    """Returns music volume as a float between 0.0 and 1.0."""
-    value = load().get("music_volume", 0.4)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
-        return DEFAULTS["music_volume"]         # a text or null value would reach the audio output
-    return max(0.0, min(1.0, float(value)))
-
-
-def set_music_volume(volume: float):
-    """Save music volume. Clamped to 0.0 - 1.0."""
-    _set("music_volume", max(0.0, min(1.0, volume)))
 
 
 def get_ge_proton_version() -> str | None:

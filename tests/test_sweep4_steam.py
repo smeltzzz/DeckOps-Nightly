@@ -274,14 +274,17 @@ class ConfigGetterTests(unittest.TestCase):
         config._cache = config._cache_key = None
         self.addCleanup(lambda: setattr(config, "_cache", None))
 
-    def test_hand_edited_music_values_fall_back(self):
-        self._with_config({"music_volume": "loud", "music_enabled": "no"})
-        self.assertEqual(config.get_music_volume(), 0.4)
-        self.assertTrue(config.get_music_enabled())
-
-    def test_out_of_range_volume_is_clamped(self):
-        self._with_config({"music_volume": 7})
-        self.assertEqual(config.get_music_volume(), 1.0)
+    def test_obsolete_music_values_are_preserved_when_saving_other_settings(self):
+        self.assertNotIn("music_enabled", config.DEFAULTS)
+        self.assertNotIn("music_volume", config.DEFAULTS)
+        self._with_config({"music_volume": "loud", "music_enabled": "no", "player_name": "Before"})
+        self.assertEqual(config.get_player_name(), "Before")
+        config.set_player_name("After")
+        with open(config.CONFIG_PATH) as f:
+            saved = json.load(f)
+        self.assertEqual(saved["player_name"], "After")
+        self.assertEqual(saved["music_volume"], "loud")
+        self.assertEqual(saved["music_enabled"], "no")
 
     def test_damaged_setup_entry_does_not_crash_the_lookups(self):
         self._with_config({"setup_games": {"t4mp": "garbage", "t5mp": {"source": "own"}}})

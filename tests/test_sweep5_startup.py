@@ -447,9 +447,9 @@ class ScriptTextTests(unittest.TestCase):
         text = _text("install.sh")
         self.assertIn('if echo "$BUILD_HASH ($BUILD_DATE)" > "$INSTALL_DIR/BUILD"; then', text)
         self.assertIn('if cat > "$DESKTOP_FILE" << DEOF', text)
-        step8 = _between(text, "# ── step 8", "# DeckOps checks the update lock")
-        self.assertIn('"$INSTALL_DIR/VERSION"', step8)
-        self.assertLess(step8.index("does not match"), step8.index('success "Version recorded."'))
+        version_check = _between(text, "confirm the version committed with the files", "# DeckOps checks the update lock")
+        self.assertIn('"$INSTALL_DIR/VERSION"', version_check)
+        self.assertLess(version_check.index("does not match"), version_check.index('success "Version recorded."'))
 
     @unittest.skipUnless(_HAS_BASH, "requires Linux bash")
     def test_unpinned_install_records_zero_transactionally(self):

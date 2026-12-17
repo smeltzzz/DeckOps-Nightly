@@ -7,7 +7,7 @@ Build **on Windows x64** with the `py -3.12` launcher, PowerShell and network ac
 powershell -ExecutionPolicy Bypass -File scripts/build_offline_launcher.ps1 -Publish
 ```
 
-The script creates a disposable virtual environment under `%TEMP%`, installs pinned PyQt5 5.15.11, PyInstaller 6.16.0, XInput-Python 0.4.0, pygame 2.6.1 and their pinned dependencies, syntax-checks the source, runs `tests/test_offline_launcher.py` headlessly, builds a windowed one-file executable, verifies its PE header/size, then replaces the shipped exe only on success. Without `-Publish` it verifies a disposable build but does not replace the tracked binary. Record the printed SHA-256 in release notes if needed.
+The script creates a disposable virtual environment under `%TEMP%`, installs pinned PyQt5 5.15.11, PyInstaller 6.16.0, XInput-Python 0.4.0 and their pinned dependencies, syntax-checks the source, runs `tests/test_offline_launcher.py` headlessly, builds a windowed one-file executable, verifies its PE header/size, then replaces the shipped exe only on success. Without `-Publish` it verifies a disposable build but does not replace the tracked binary. Record the printed SHA-256 in release notes if needed.
 
 `src/ui_theme.py` is bundled as an imported Python module in the executable (the script sets `--paths` and `--hidden-import ui_theme`); it is not an external runtime dependency. The launcher shares the Linux app's palette and uses dark text on the light lime/amber action buttons.
 
@@ -20,4 +20,4 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 python -m unittest discover -s tests -p test_offline_launcher.py -v
 ```
 
-Finally test the non-Steam shortcut **on a Deck with Proton**: launch each installed mode with D-pad/A and arrow/Enter, B/Esc exit, Y/M mute, mouse click, 1280×800 and a smaller resolution. Verify the wrapper consumes the intent, launches the per-game LAN wrapper, and shows a retryable error if the DeckOps directory is unwritable. A Windows PE sanity check alone cannot prove Proton/XInput or a game's setup works.
+Finally test the non-Steam shortcut **on a Deck with Proton**: launch each installed mode with D-pad/A and arrow/Enter, B/Esc exit, mouse click, 1280×800 and a smaller resolution. Verify the wrapper consumes the intent, launches the per-game LAN wrapper, and shows a retryable error if the DeckOps directory is unwritable. A Windows PE sanity check alone cannot prove Proton/XInput or a game's setup works.

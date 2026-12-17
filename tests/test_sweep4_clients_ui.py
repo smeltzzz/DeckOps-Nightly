@@ -396,7 +396,7 @@ class ManageScreenTests(unittest.TestCase):
         launched = []
         with patch.object(ui_manage.inhibit, "busy", return_value=None), \
              patch.object(ui_manage.subprocess, "Popen", side_effect=lambda cmd, **k: launched.append(cmd[0])), \
-             patch.object(ui_manage, "_kill_audio", side_effect=RuntimeError("audio")), \
+             patch.object(ui_manage.QApplication, "quit", side_effect=RuntimeError("quit")), \
              patch.object(ui_manage.os.path, "exists", return_value=True):
             with self.assertRaises(RuntimeError):
                 settings._run_uninstaller()
@@ -413,11 +413,11 @@ class ManageScreenTests(unittest.TestCase):
 
         with patch.object(ui_manage.inhibit, "busy", return_value=None), \
              patch.object(ui_manage.subprocess, "Popen", side_effect=popen), \
-             patch.object(ui_manage, "_kill_audio"), \
-             patch.object(ui_manage.QApplication, "instance", return_value=MagicMock()), \
+             patch.object(ui_manage.QApplication, "quit") as quit_app, \
              patch.object(ui_manage.os.path, "exists", return_value=True):
             settings._run_uninstaller()
         self.assertEqual(launched, ["xterm"])
+        quit_app.assert_called_once_with()
 
 
 class DiagReportTests(unittest.TestCase):

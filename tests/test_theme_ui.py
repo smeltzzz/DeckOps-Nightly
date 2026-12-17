@@ -1,4 +1,4 @@
-"""Shared type hierarchy and the unobstructed main-window music control."""
+"""Shared type hierarchy and the compact main-window status strip."""
 
 import os
 import sys
@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 try:
-    from qt import QApplication, QFontInfo
+    from qt import QApplication, QFontInfo, QLabel, QPushButton, QSlider
     import ui_qt
     import ui_manage
     from ui_constants import _load_font, _app_style, font, get_screen
@@ -43,27 +43,7 @@ class ThemeUITests(unittest.TestCase):
         self.assertEqual(QFontInfo(font(22, display=True)).family(), "Russo One")
         self.assertIn("check.svg", _app_style())
 
-    def test_music_controls_stay_in_sync_without_navigation(self):
-        state = {"on": True}
-        with patch.object(ui_qt.cfg, "get_music_enabled", side_effect=lambda: state["on"]), \
-             patch.object(ui_qt, "_set_audio_enabled", side_effect=lambda on: state.__setitem__("on", on)), \
-             patch.object(ui_manage, "_set_audio_enabled", side_effect=lambda on: state.__setitem__("on", on)), \
-             patch.object(ui_qt, "_kill_audio"), patch.object(ui_manage, "_kill_audio"), \
-             patch.object(ui_qt, "_start_audio"), patch.object(ui_manage, "_start_audio"), \
-             patch.object(ui_manage.ManagementScreen, "_refresh", lambda *args: None):
-            win = ui_qt.DeckOpsWindow()
-            self.addCleanup(win.close)
-            win.stack.setCurrentWidget(get_screen(win.stack, "ConfigureScreen"))
-            self.assertEqual(win._mute_btn.text(), "Music: On")
-            win._mute_btn.click()
-            settings = get_screen(win.stack, "ConfigureScreen")
-            self.assertEqual(settings._music_toggle.text(), "Music: OFF")
-            settings._music_toggle.click()
-            self.assertEqual(win._mute_btn.text(), "Music: On")
-            from ui_theme import C_BG
-            self.assertIn(f"color:{C_BG}", settings._music_toggle.styleSheet())
-
-    def test_music_control_occupies_its_own_strip(self):
+    def test_status_strip_stays_outside_the_screen_and_has_no_music_controls(self):
         previous_style, previous_font = _APP.styleSheet(), _APP.font()
         self.addCleanup(_APP.setStyleSheet, previous_style)
         self.addCleanup(_APP.setFont, previous_font)
@@ -71,7 +51,8 @@ class ThemeUITests(unittest.TestCase):
         _APP.setStyleSheet(_app_style())
         # The splash screen's 300 ms timer sends the window to the first-run flow; on a
         # slow machine it fired mid-test and replaced the screen being checked.
-        with patch.object(ui_manage.ManagementCard, "_fetch", lambda *args: None), \
+        with patch.object(ui_qt.cfg, "load", return_value={"offline_mode": False}), \
+             patch.object(ui_manage.ManagementCard, "_fetch", lambda *args: None), \
              patch.object(ui_manage.ManagementScreen, "_refresh", lambda *args: None), \
              patch.object(ui_qt.BootstrapScreen, "_proceed", lambda *args: None):
             win = ui_qt.DeckOpsWindow()
@@ -81,7 +62,16 @@ class ThemeUITests(unittest.TestCase):
             win.stack.setCurrentWidget(get_screen(win.stack, "SetupScreen"))
             _APP.processEvents()
             self.assertEqual(win._screen_label.text(), "SELECT GAMES")
-            self.assertIs(win._mute_btn.parent(), win.statusBar())
+            self.assertIs(win._screen_label.parent(), win.statusBar())
             self.assertGreaterEqual(win.statusBar().geometry().top(),
                                     win.stack.geometry().bottom())
-            self.assertLessEqual(win._mute_btn.geometry().right(), win.width())
+            self.assertFalse(win.statusBar().findChildren(QPushButton))
+
+            settings = get_screen(win.stack, "ConfigureScreen")
+            win.stack.setCurrentWidget(settings)
+            _APP.processEvents()
+            self.assertIs(_APP.focusWidget(), settings.focus_target())
+            self.assertFalse(settings.findChildren(QSlider))
+            self.assertFalse(any("music" in widget.text().lower()
+                                 for kind in (QLabel, QPushButton)
+                                 for widget in settings.findChildren(kind)))

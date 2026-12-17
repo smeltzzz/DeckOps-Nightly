@@ -219,8 +219,6 @@ class LayoutAndLabelTests(_QtCase):
                 win.stack.setCurrentWidget(screen)
                 self.assertEqual(win._screen_label.text(), title.upper())
             self.assertEqual(uc.screen_title("ManagementScreen"), "Game Library")
-            self.assertEqual(win._mute_btn.focusPolicy(), Qt.FocusPolicy.TabFocus)
-            self.assertGreaterEqual(win._mute_btn.height(), 40)
             self.assertGreaterEqual(win._screen_label.font().pointSize(), 11)
 
     def test_label_table(self):

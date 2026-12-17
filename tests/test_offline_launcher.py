@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 try:
-    from PyQt5.QtWidgets import QApplication
+    from PyQt5.QtWidgets import QApplication, QPushButton
     from PyQt5.QtCore import Qt
     from PyQt5.QtTest import QTest
     import launcher_plut_win as launcher
@@ -74,8 +74,7 @@ class OfflineLauncherTests(unittest.TestCase):
 
     def test_intent_commit_keeps_payload_and_cleans_pending_file(self):
         calls = []
-        with patch.object(launcher, "_fadeout_audio"), \
-             patch.object(launcher.QTimer, "singleShot") as timer, \
+        with patch.object(launcher.QTimer, "singleShot") as timer, \
              patch.object(launcher, "_ON_LAUNCH", calls.append):
             self.assertTrue(launcher._launch_lan_lcd("/games/launch-lan.sh", "Game"))
             self.assertFalse(launcher._launch_lan_lcd("/another", "Other"))
@@ -101,8 +100,7 @@ class OfflineLauncherTests(unittest.TestCase):
                                         "-platform", "offscreen"]), \
              patch.object(launcher, "QApplication") as app_class, \
              patch.object(launcher, "LauncherWindow"), \
-             patch.object(launcher, "_load_font"), \
-             patch.object(launcher, "_start_audio"):
+             patch.object(launcher, "_load_font"):
             app_class.return_value.exec_.return_value = 0
             with self.assertRaises(SystemExit) as exited:
                 launcher.main()
@@ -121,7 +119,6 @@ class OfflineLauncherTests(unittest.TestCase):
         errors, starts = [], []
         with patch.object(launcher, "_ON_ERROR", errors.append), \
              patch.object(launcher, "_ON_LAUNCH", starts.append), \
-             patch.object(launcher, "_fadeout_audio"), \
              patch.object(launcher.QTimer, "singleShot") as timer:
             with patch.object(launcher.os, "replace", side_effect=OSError("disk full")):
                 self.assertFalse(launcher._dispatch_launch({"lan_wrapper_path": "/game.sh"}, "Game"))
@@ -162,6 +159,33 @@ class OfflineLauncherTests(unittest.TestCase):
                     QTest.keyClick(win, Qt.Key_Up)
                 self.assertEqual(win._row_idx, 0)
                 win.hide()
+
+    def test_launcher_reads_game_config_with_legacy_music_settings_and_keeps_exit_controls(self):
+        wrapper = self.root / "game.sh"
+        wrapper.touch()
+        config = self.root / "deckops.json"
+        saved = json.dumps({"music_enabled": True, "music_volume": 0.5, "setup_games": {
+            "t4mp": {"client": "plutonium", "lan_wrapper_path": str(wrapper)},
+        }})
+        config.write_text(saved)
+        with patch.object(launcher, "_DECKOPS_JSON", str(config)), \
+             patch.object(launcher, "_XINPUT_AVAILABLE", False):
+            win = launcher.LauncherWindow()
+        self.addCleanup(win.close)
+        self.assertEqual(len(win._focus_rows), 1)
+        self.assertNotIn("MUSIC", win._status.text().upper())
+        buttons = {btn.accessibleName(): btn for btn in win.findChildren(QPushButton)}
+        self.assertFalse(any("music" in name.lower() for name in buttons))
+        with patch.object(self.app, "quit") as quit_app:
+            QTest.keyClick(win, Qt.Key_M)
+            quit_app.assert_not_called()
+            QTest.keyClick(win, Qt.Key_Escape)
+            quit_app.assert_called_once()
+            win._gamepad._fire(win._gamepad.BTN_B)
+            self.assertEqual(quit_app.call_count, 2)
+            buttons["Close offline launcher"].click()
+            self.assertEqual(quit_app.call_count, 3)
+        self.assertEqual(config.read_text(), saved)
 
     def test_mode_buttons_keep_their_own_wrapper_and_name(self):
         wrappers = {"t4mp": {"lan_wrapper_path": "/mp.sh"},

@@ -1,16 +1,16 @@
 """
 sp_mod.py - IW-Pad for MW2/MW3 SP (controller support + aim assist)
 
-Steam (x64): iw-pad-x64.zip in the game root + a launch option. No AlterWare.
+Steam (x64): the unified iw-pad.zip binaries in the game root + a launch option.
 
-Own (32-bit): iw-pad-x86.zip + the AlterWare SP client. 32-bit Steam
+Own (32-bit): the same IW-Pad binaries + the AlterWare SP client. 32-bit Steam
 depot SP exes lack per-account CEG and silently exit on the DRM check.
 AlterWare's clients host the original game code in their own process:
 
   MW2: iw4x-sp.exe + data/iw4sp.exe (the only iw4sp.exe build it accepts)
   MW3: iw5-mod.exe + iw5mp_server.exe + raw/scripts/sp/_cp.gsc
 
-IW-Pad (iw-pad.exe + iw-pad.dll) adds controller support and aim assist.
+IW-Pad (iw-pad.exe, iw-pad.dll and iw-pad32.dll) adds controller support and aim assist.
 Its launcher prefers iw4x-sp.exe / iw5-mod.exe when present and passes
 -singleplayer itself, so the shortcut only swaps in iw-pad.exe.
 """
@@ -18,6 +18,7 @@ Its launcher prefers iw4x-sp.exe / iw5-mod.exe when present and passes
 import glob
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -29,13 +30,15 @@ from net import download, github_asset, commit_staged_files
 _log = get_logger(__name__)
 
 _CDN_BASE = "https://cdn.alterware.ovh"
+_IW_PAD_REPO = "GalvarinoDev/IW-Pad"
+_IW_PAD_ASSET = "iw-pad.zip"
+_IW_PAD_FILES = ("iw-pad.exe", "iw-pad.dll", "iw-pad32.dll")
 
 LAUNCH_OPTION_NOT_SET = "launch option not set — launch the game once from Steam, then run Set Up again"
 
 
 def cdn_digests() -> dict:
-    """{cdn_path: "sha1:<hex>"} from the CDN's files.json. Empty on failure
-    so a CDN hiccup skips verification instead of blocking the install."""
+    """{cdn_path: "sha1:<hex>"} from the CDN's files.json. Empty on failure."""
     try:
         import urllib.request
         from net import BROWSER_UA
@@ -43,10 +46,9 @@ def cdn_digests() -> dict:
         with urllib.request.urlopen(req, timeout=30) as r:
             return {f["name"]: f"sha1:{f['hash']}" for f in json.loads(r.read()) if f.get("hash")}
     except Exception as ex:
-        _log.warning("AlterWare files.json lookup failed, downloading unverified: %s", ex)
+        _log.warning("AlterWare files.json lookup failed: %s", ex)
         return {}
 
-_IW_PAD_URL = "https://github.com/GalvarinoDev/IW-Pad/releases/latest/download/iw-pad-{}.zip"
 
 _SP_MOD_CONFIG = {
     "iw4sp": {
@@ -75,7 +77,6 @@ def install_sp_mod(game_key: str, install_dir: str, on_progress=None,
     cfg = _SP_MOD_CONFIG[game_key]
     own = source == "own"
     files = cfg["cdn_files"] if own else []
-    steps = len(files) + 1
 
     def prog(pct, msg):
         _log.info(msg)
@@ -83,36 +84,13 @@ def install_sp_mod(game_key: str, install_dir: str, on_progress=None,
             on_progress(pct, msg)
 
     digests = cdn_digests() if files else {}
-    if files:
-        missing = [cdn_path for cdn_path, _ in files if not digests.get(cdn_path)]
-        if missing:
-            raise RuntimeError(
-                "Could not verify the AlterWare game files (the digest list is "
-                "missing or incomplete). Nothing was changed; try again when the "
-                "connection is stable.")
-        # Download the whole AlterWare set off to the side, then swap it in as one
-        # (with rollback), like IW-Pad: a failure on file N used to leave the first
-        # N-1 replaced, e.g. a new iw4x-sp.exe beside the old data/iw4sp.exe it
-        # only accepts in one build.
-        for old in glob.glob(os.path.join(glob.escape(install_dir), ".deckops_alterware_*")):
-            shutil.rmtree(old, ignore_errors=True)
-        staging = tempfile.mkdtemp(prefix=".deckops_alterware_", dir=install_dir)
-        try:
-            for i, (cdn_path, local_path) in enumerate(files):
-                dst = os.path.join(staging, local_path)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                name = os.path.basename(local_path)
-                download(f"{_CDN_BASE}/{cdn_path}", dst,
-                         lambda p, m, i=i: prog(int((i + p / 100) * 100 / steps), m), name,
-                         digest=digests.get(cdn_path))
-            commit_staged_files(install_dir, staging, [local for _, local in files])
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
-        for _, local_path in files:
-            _log.info("CDN: placed %s", local_path)
-
-    _fetch_iw_pad(game_key, install_dir, "x86" if own else "x64",
-                  lambda p, m: prog(int((len(files) + p / 100) * 100 / steps), m))
+    if any(not digests.get(cdn_path) for cdn_path, _ in files):
+        raise RuntimeError(
+            "Could not verify the AlterWare game files (the digest list is "
+            "missing or incomplete). Nothing was changed; try again when the "
+            "connection is stable.")
+    cdn_files = [(cdn_path, local_path, digests[cdn_path]) for cdn_path, local_path in files]
+    _fetch_iw_pad(game_key, install_dir, prog, release=_resolve_iw_pad(), cdn_files=cdn_files)
 
     if not own:
         from wrapper import set_launch_options, clear_launch_options
@@ -124,78 +102,93 @@ def install_sp_mod(game_key: str, install_dir: str, on_progress=None,
     prog(100, "IW-Pad installed.")
 
 
-def _stage_zip(archive: str, staged: str) -> list:
-    """Extract an archive's regular files into staged, validating every name first.
-    Returns their relative paths."""
-    from net import safe_manifest_path
-    files = []
-    with zipfile.ZipFile(archive) as zf:
-        entries = []
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            if stat.S_ISLNK(info.external_attr >> 16):
-                raise ValueError(f"symlink in IW-Pad archive: {info.filename!r}")
-            safe_manifest_path(staged, info.filename)
-            entries.append(info)
-        for info in entries:
-            dest = safe_manifest_path(staged, info.filename)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with zf.open(info) as source, open(dest, "wb") as output:
-                shutil.copyfileobj(source, output)
-            files.append(info.filename)
-    return files
-
-
-def _fetch_iw_pad(game_key, install_dir, arch, prog, release=None, tries=3, timeout=60):
-    url, dg = release or github_asset("GalvarinoDev/IW-Pad", f"iw-pad-{arch}.zip",
-                                      fallback=_IW_PAD_URL.format(arch))
-    if not dg:
-        raise RuntimeError("Could not verify the IW-Pad release (GitHub published no "
-                           "digest). Nothing was changed; try again shortly.")
-    # Download and extract off to the side, then swap the files in as one set: a kill
-    # mid-extraction (the pre-launch update has a time limit) used to leave a mixed
-    # iw-pad.exe / iw-pad.dll pair that ran until the next launch retried.
-    for old in glob.glob(os.path.join(glob.escape(install_dir), ".deckops_iwpad_*")):
-        shutil.rmtree(old, ignore_errors=True)
-    staging = tempfile.mkdtemp(prefix=".deckops_iwpad_", dir=install_dir)
+def _resolve_iw_pad(timeout=30):
+    """Resolve the unified GitHub asset. Never fall back to an unverified URL."""
     try:
-        zip_dest = os.path.join(staging, f"iw-pad-{arch}.zip")
-        download(url, zip_dest, prog, "IW-Pad", timeout=timeout, digest=dg, tries=tries)
+        url, digest = github_asset(_IW_PAD_REPO, _IW_PAD_ASSET, timeout=timeout)
+    except Exception as ex:
+        raise RuntimeError(f"Could not look up the latest IW-Pad release ({_IW_PAD_ASSET}): {ex}") from ex
+    # github_asset matches suffixes, so also check the actual download filename.
+    if not isinstance(url, str) or not url.endswith(f"/{_IW_PAD_ASSET}"):
+        raise RuntimeError(f"Latest IW-Pad release did not provide {_IW_PAD_ASSET}")
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
+        raise RuntimeError(f"Could not verify {_IW_PAD_ASSET}: GitHub did not provide a valid SHA-256 digest")
+    return url, digest.lower()
+
+
+def _stage_zip(archive: str, staged: str):
+    """Validate the archive and stage just the three MW2/MW3 binaries."""
+    from net import safe_manifest_path
+    with zipfile.ZipFile(archive) as zf:
+        entries = {}
+        for info in zf.infolist():
+            mode = stat.S_IFMT(info.external_attr >> 16)
+            if mode == stat.S_IFLNK:
+                raise ValueError(f"symlink in IW-Pad archive: {info.filename!r}")
+            safe_manifest_path(staged, info.filename.removesuffix("/") if info.is_dir() else info.filename)
+            # classic/ contains menus for CoD1, United Offensive and CoD2, not MW2/MW3.
+            if info.filename not in _IW_PAD_FILES:
+                continue
+            if info.filename in entries or mode not in (0, stat.S_IFREG) or not info.file_size:
+                raise RuntimeError(f"{_IW_PAD_ASSET} contains an invalid {info.filename} entry")
+            entries[info.filename] = info
+        missing = [name for name in _IW_PAD_FILES if name not in entries]
+        if missing:
+            raise RuntimeError(f"{_IW_PAD_ASSET} is missing required files: {', '.join(missing)}")
+        for name, info in entries.items():
+            with zf.open(info) as source, open(os.path.join(staged, name), "wb") as output:
+                shutil.copyfileobj(source, output)
+
+
+def _fetch_iw_pad(game_key, install_dir, prog, *, release, cdn_files=(), tries=3, timeout=60):
+    url, digest = release
+    # Stage the complete set before replacing anything. An own-copy install must
+    # not replace AlterWare's binaries if the IW-Pad archive cannot be installed.
+    prefixes = (".deckops_iwpad_", ".deckops_alterware_") if cdn_files else (".deckops_iwpad_",)
+    for prefix in prefixes:
+        for old in glob.glob(os.path.join(glob.escape(install_dir), f"{prefix}*")):
+            shutil.rmtree(old, ignore_errors=True)
+    steps = len(cdn_files) + 1
+
+    def progress(i, pct, msg):
+        prog(int((i + pct / 100) * 100 / steps), msg)
+
+    with tempfile.TemporaryDirectory(prefix=".deckops_iwpad_", dir=install_dir, ignore_cleanup_errors=True) as staging:
         staged = os.path.join(staging, "files")
         os.makedirs(staged)
-        names = _stage_zip(zip_dest, staged)
-        # The launch option swaps the SP exe for iw-pad.exe: an archive without it
-        # (empty or wrong asset, unverified fallback) must not report an install.
-        if "iw-pad.exe" not in names:
-            raise RuntimeError(f"iw-pad-{arch}.zip does not contain iw-pad.exe")
-        commit_staged_files(install_dir, staged, names)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    # .../releases/download/<tag>/iw-pad-x64.zip; the unverified fallback saves
-    # no version, so the next launch fetches a verified copy.
+        for i, (cdn_path, local_path, cdn_digest) in enumerate(cdn_files):
+            dst = os.path.join(staged, local_path)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            download(f"{_CDN_BASE}/{cdn_path}", dst, lambda p, m, i=i: progress(i, p, m),
+                     os.path.basename(local_path), digest=cdn_digest)
+        zip_dest = os.path.join(staging, _IW_PAD_ASSET)
+        download(url, zip_dest, lambda p, m: progress(len(cdn_files), p, m), "IW-Pad",
+                 timeout=timeout, digest=digest, tries=tries)
+        _stage_zip(zip_dest, staged)
+        commit_staged_files(install_dir, staged, [local for _, local, _ in cdn_files] + list(_IW_PAD_FILES))
+    for _, local_path, _ in cdn_files:
+        _log.info("CDN: placed %s", local_path)
     from config import set_iw_pad
-    set_iw_pad(game_key, {"tag": url.split("/")[-2], "digest": dg} if dg else {})
+    set_iw_pad(game_key, {"tag": url.split("/")[-2], "digest": digest})
 
 
 def update_iw_pad(game_key: str, install_dir: str, log=_log.info):
     """Pre-launch: fetch IW-Pad only if the latest release differs from the saved one."""
-    from config import get_iw_pad, get_setup_games
-    arch = "x86" if get_setup_games().get(game_key, {}).get("source") == "own" else "x64"
-    # No fallback: an API failure or a release without its zips skips the update.
-    url, dg = github_asset("GalvarinoDev/IW-Pad", f"iw-pad-{arch}.zip", timeout=5)
+    from config import get_iw_pad
+    try:
+        release = _resolve_iw_pad(timeout=5)
+    except RuntimeError as ex:
+        log(f"IW-Pad {game_key}: update skipped: {ex}")
+        return
+    url, digest = release
     tag = url.split("/")[-2]
     saved = get_iw_pad(game_key)
-    if not dg:
-        log(f"IW-Pad {game_key}: {tag} has no digest, update skipped")
-        return
-    if saved == {"tag": tag, "digest": dg}:
+    if saved == {"tag": tag, "digest": digest}:
         log(f"IW-Pad {game_key}: {tag} is current")
         return
     log(f"IW-Pad {game_key}: {saved.get('tag', 'unknown')} -> {tag}")
-    # Launch path: one short attempt, since the game start waits on this
-    _fetch_iw_pad(game_key, install_dir, arch, lambda p, m: None, release=(url, dg),
-                  tries=1, timeout=10)
+    # Launch path: one short attempt, since the game start waits on this.
+    _fetch_iw_pad(game_key, install_dir, lambda p, m: None, release=release, tries=1, timeout=10)
 
 
 # DXVK frame limit (setting dxvk_frame_cap, on by default): MW2 (2009) and MW3 (2011)

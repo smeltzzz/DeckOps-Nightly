@@ -181,7 +181,7 @@ class LaunchOptionResultTests(unittest.TestCase):
 
     def test_iw_pad_steam_install_fails_when_no_account_got_the_option(self):
         with tempfile.TemporaryDirectory() as tmp, \
-             patch.object(sp_mod, "_fetch_iw_pad"), \
+             patch.object(sp_mod, "_resolve_iw_pad"), patch.object(sp_mod, "_fetch_iw_pad"), \
              patch("config.get_dxvk_frame_cap", return_value=True), \
              patch("wrapper.clear_launch_options"):
             with patch("wrapper.set_launch_options", return_value=0):

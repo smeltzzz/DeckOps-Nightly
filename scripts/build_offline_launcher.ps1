@@ -29,7 +29,7 @@ try {
     & $venvPython -m pip install --disable-pip-version-check `
         'PyQt5==5.15.11' 'PyQt5-Qt5==5.15.2' 'PyQt5-sip==12.20.0' `
         'pyinstaller==6.16.0' 'pyinstaller-hooks-contrib==2026.9' `
-        'XInput-Python==0.4.0' 'pygame==2.6.1' 'altgraph==0.17.5' `
+        'XInput-Python==0.4.0' 'altgraph==0.17.5' `
         'packaging==26.3' 'pefile==2023.2.7' 'pywin32-ctypes==0.2.3' `
         'setuptools==84.2.1'
     if ($LASTEXITCODE -ne 0) { throw 'Could not install pinned build dependencies.' }
@@ -63,7 +63,7 @@ assert launcher._font(display=True).family() == launcher._DISPLAY_FAMILY
     }
     & $venvPython -m PyInstaller --noconfirm --clean --onefile --windowed --noupx `
         --name DeckOps_Offline --paths (Join-Path $root 'src') `
-        --hidden-import ui_theme --hidden-import XInput --hidden-import pygame `
+        --hidden-import ui_theme --hidden-import XInput `
         --distpath (Join-Path $staging 'dist') --workpath (Join-Path $staging 'work') `
         --specpath (Join-Path $staging 'spec') $source
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }

@@ -521,24 +521,6 @@ class ManagementUITests(unittest.TestCase):
         self.assertEqual(save.call_count, 2)
         self.assertFalse(settings._settings_running)
 
-    def test_volume_drag_saves_once_when_it_settles_and_not_per_step(self):
-        settings, _ = self.cap_settings({"steam_root": "/steam"})
-        with patch.object(ui_manage.cfg, "set_music_volume") as save:
-            for v in (10, 20, 30, 40):
-                settings._vol_slider.setValue(v)
-            save.assert_not_called()
-            settings._vol_save.timeout.emit()
-            save.assert_called_once_with(0.4)
-
-    def test_leaving_settings_mid_drag_still_saves_the_volume(self):
-        settings, _ = self.cap_settings({"steam_root": "/steam"})
-        self.stack.setCurrentWidget(settings); _APP.processEvents()
-        with patch.object(ui_manage.cfg, "set_music_volume") as save:
-            settings._vol_slider.setValue(55)
-            save.assert_not_called()
-            self.stack.setCurrentWidget(self.screen); _APP.processEvents()
-            save.assert_called_once_with(0.55)
-
     def test_reinstalling_mw3_does_not_add_the_dedicated_server(self):
         gd = next(g for g in ui_manage.ALL_GAMES if "iw5mp" in g["keys"])
         self.screen.installed = {"iw5mp": {}, "iw5mp_ds": {}, "iw5sp": {}}

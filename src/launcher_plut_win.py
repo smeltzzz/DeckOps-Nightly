@@ -99,8 +99,6 @@ _DECKOPS_JSON = os.path.join(_LINUX_PROJECT_ROOT, "deckops.json")
 # Supplied by launcher_offline.sh for this invocation. Never use a shared
 # fallback: a second launcher must not overwrite or consume this one's choice.
 _INTENT_FILE = None
-# The launcher's own settings (music mute). deckops.json is only read here.
-_SETTINGS_FILE = os.path.join(_LINUX_PROJECT_ROOT, ".lan_launcher.json")
 
 # Launch diagnostics log (Linux filesystem, via Z:). Written before and
 # after every launch attempt so a failed launch leaves evidence rather
@@ -121,8 +119,6 @@ def _lan_log(msg: str):
 # Assets
 FONTS_DIR  = os.path.join(_LINUX_PROJECT_ROOT, "assets", "fonts")
 HEROES_DIR = os.path.join(_LINUX_PROJECT_ROOT, "assets", "images", "heroes")
-MUSIC_PATH = os.path.join(_LINUX_PROJECT_ROOT, "assets", "music",
-                           "background.mp3")
 
 
 # Palette comes from ui_theme, shared with the Linux main app.
@@ -230,11 +226,10 @@ class GamepadPoller:
     DPAD_RIGHT = 0x0008
     BTN_A      = 0x1000
     BTN_B      = 0x2000
-    BTN_Y      = 0x8000
 
     NAV_BUTTONS = (DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, BTN_A, BTN_B)
 
-    def __init__(self, on_up, on_down, on_left, on_right, on_activate, on_back, on_mute=None):
+    def __init__(self, on_up, on_down, on_left, on_right, on_activate, on_back):
         self._callbacks = {
             self.DPAD_UP:    on_up,
             self.DPAD_DOWN:  on_down,
@@ -242,7 +237,6 @@ class GamepadPoller:
             self.DPAD_RIGHT: on_right,
             self.BTN_A:      on_activate,
             self.BTN_B:      on_back,
-            self.BTN_Y:      on_mute,
         }
         self._prev_buttons = 0
         self._held_button = None
@@ -264,7 +258,7 @@ class GamepadPoller:
 
     def _reset_buttons(self):
         # After disconnect, a poll error or a different controller taking over,
-        # a held A/B/Y must become a fresh press rather than remaining latched.
+        # a held A/B must become a fresh press rather than remaining latched.
         self._prev_buttons = 0
         self._held_button = None
         self._held_time_ms = 0
@@ -309,10 +303,6 @@ class GamepadPoller:
                     self._held_button = None
                     self._held_time_ms = 0
 
-            # Y toggles, so it never repeats while held
-            if buttons & self.BTN_Y and not self._prev_buttons & self.BTN_Y:
-                self._fire(self.BTN_Y)
-
             self._prev_buttons = buttons
 
         except Exception:
@@ -322,89 +312,6 @@ class GamepadPoller:
         cb = self._callbacks.get(btn)
         if cb:
             cb()
-
-
-# ── audio (background music) ─────────────────────────────────────────────
-
-LAUNCHER_VOLUME_MULT = 0.5
-FADEOUT_MS           = 1000
-
-
-def _pygame_available():
-    try:
-        import pygame  # noqa: F401
-        return True
-    except ImportError:
-        return False
-
-
-def _audio_volume() -> float:
-    try:
-        data = _load_deckops_config()
-        return data.get("music_volume", 0.4) * LAUNCHER_VOLUME_MULT
-    except Exception:
-        return 0.2
-
-
-def _music_muted() -> bool:
-    """The launcher's saved choice; until there is one, start muted if DeckOps' music is off."""
-    try:
-        with open(_SETTINGS_FILE) as f:
-            return bool(json.load(f)["music_muted"])
-    except Exception:
-        pass
-    try:
-        return not _load_deckops_config().get("music_enabled", True)
-    except Exception:
-        return False
-
-
-def _set_music_muted(muted: bool):
-    try:
-        with open(_SETTINGS_FILE, "w") as f:
-            json.dump({"music_muted": muted}, f)
-    except Exception:
-        pass
-
-
-# Set while a fadeout runs: the mixer still reports busy until it ends, so an
-# unmute within the fade used to skip play() and the music stopped while the
-# button said MUSIC ON.
-_audio_fading = False
-
-
-def _start_audio():
-    global _audio_fading
-    if _music_muted() or not _pygame_available():
-        return
-    if not os.path.exists(MUSIC_PATH):
-        return
-    try:
-        import pygame
-        if not pygame.mixer.get_init():
-            pygame.mixer.init()
-        if _audio_fading:
-            pygame.mixer.music.stop()
-            _audio_fading = False
-        if not pygame.mixer.music.get_busy():
-            pygame.mixer.music.load(MUSIC_PATH)
-            pygame.mixer.music.set_volume(_audio_volume())
-            pygame.mixer.music.play(-1)
-    except Exception:
-        pass
-
-
-def _fadeout_audio(ms: int = FADEOUT_MS):
-    global _audio_fading
-    if not _pygame_available():
-        return
-    try:
-        import pygame
-        if pygame.mixer.get_init() and pygame.mixer.music.get_busy():
-            pygame.mixer.music.fadeout(ms)
-            _audio_fading = True
-    except Exception:
-        pass
 
 
 # ── config helpers ────────────────────────────────────────────────────────
@@ -484,7 +391,6 @@ def _launch_lan_lcd(lan_wrapper_path: str, title: str = ""):
 
     _LAUNCH_FIRED = True
     _lan_log(f"Intent written: {lan_wrapper_path}")
-    _fadeout_audio()
     if _ON_LAUNCH:
         _ON_LAUNCH(title)
     QTimer.singleShot(_LAUNCH_MESSAGE_MS if _ON_LAUNCH else 500,
@@ -737,21 +643,6 @@ class LauncherWindow(QWidget):
         hl.addWidget(subtitle)
         hl.addStretch()
 
-        self._music_btn = QPushButton()
-        self._music_btn.setAccessibleName("Toggle background music")
-        self._music_btn.setToolTip("Toggle music (Y / M)")
-        self._music_btn.setFont(_font(11, bold=True))
-        self._music_btn.setFixedHeight(36)
-        self._music_btn.setFocusPolicy(Qt.NoFocus)
-        self._music_btn.setStyleSheet(
-            f"QPushButton{{background:{C_DARK_BTN};color:{C_TEXT};border:none;"
-            f"border-radius:8px;padding:0 12px;}}"
-            f"QPushButton:hover{{background:{C_DIM};color:{C_BG};}}"
-        )
-        self._music_btn.clicked.connect(self._toggle_music)
-        self._update_music_btn()
-        hl.addWidget(self._music_btn)
-
         quit_btn = QPushButton("✕")
         quit_btn.setAccessibleName("Close offline launcher")
         quit_btn.setToolTip("Exit (B / Esc)")
@@ -763,7 +654,7 @@ class LauncherWindow(QWidget):
             f"border-radius:8px;}}"
             f"QPushButton:hover{{background:{C_DARK_BTN};color:{C_TEXT};}}"
         )
-        quit_btn.clicked.connect(self._quit_with_fade)
+        quit_btn.clicked.connect(self._quit)
         hl.addWidget(quit_btn)
         root_lay.addWidget(hdr)
 
@@ -808,7 +699,7 @@ class LauncherWindow(QWidget):
         self._starting.hide()
         root_lay.addWidget(self._starting, 1)
 
-        self._status = QLabel("D-PAD / ARROWS  Navigate     A / ENTER  Launch     B / ESC  Exit     Y / M  Music")
+        self._status = QLabel("D-PAD / ARROWS  Navigate     A / ENTER  Launch     B / ESC  Exit")
         # 11 pt: the Deck minimum for body/status text (DeckOps' FONT_BODY)
         self._status.setFont(_font(11, bold=True))
         self._status.setAccessibleName("Controls")
@@ -848,8 +739,7 @@ class LauncherWindow(QWidget):
             on_left=lambda: self.on_move_btn(-1),
             on_right=lambda: self.on_move_btn(+1),
             on_activate=self._activate_focused,
-            on_back=self._quit_with_fade,
-            on_mute=self._toggle_music,
+            on_back=self._quit,
         )
         self._gamepad.start()
 
@@ -857,10 +747,7 @@ class LauncherWindow(QWidget):
         key = event.key()
 
         if key == Qt.Key_Escape:
-            self._quit_with_fade()
-            return
-        if key == Qt.Key_M:
-            self._toggle_music()
+            self._quit()
             return
         if key in (Qt.Key_Return, Qt.Key_Enter):
             self._activate_focused()
@@ -919,19 +806,6 @@ class LauncherWindow(QWidget):
             return
         self._focus_rows[self._row_idx].trigger_focused_button()
 
-    def _update_music_btn(self):
-        self._music_btn.setText("Y  MUSIC OFF" if _music_muted() else "Y  MUSIC ON")
-
-    @pyqtSlot()
-    def _toggle_music(self):
-        muted = not _music_muted()
-        _set_music_muted(muted)
-        if muted:
-            _fadeout_audio(300)
-        else:
-            _start_audio()
-        self._update_music_btn()
-
     def _show_starting(self, title: str):
         self._gamepad.stop()
         self._rows_scroll.hide()
@@ -947,9 +821,8 @@ class LauncherWindow(QWidget):
         self._status.setAccessibleName(self._status.text())
 
     @pyqtSlot()
-    def _quit_with_fade(self):
-        _fadeout_audio()
-        QTimer.singleShot(FADEOUT_MS, QApplication.instance().quit)
+    def _quit(self):
+        QApplication.instance().quit()
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
@@ -971,7 +844,6 @@ def main():
     win.activateWindow()
     win.raise_()
     win.setFocus()
-    _start_audio()
 
     sys.exit(app.exec_())
 
