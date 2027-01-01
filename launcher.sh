@@ -448,7 +448,9 @@ check_for_updates() {
         FILE_COUNT=$(printf '%s\n' "$PARSED" | grep -c .)
         UPDATE_TEXT="An update is available. ${FILE_COUNT} file(s) changed."
         # Mirrors ui_manage._reset_hint: config.py or more than 3 src/ files changed
-        if echo "$CHANGED_FILES" | grep -qx 'src/config.py' || \
+        # Here-string, not echo | grep -q: under pipefail an early grep match
+        # can SIGPIPE the echo and read as failure (SC2337).
+        if grep -qx 'src/config.py' <<<"$CHANGED_FILES" || \
            [ "$(echo "$CHANGED_FILES" | grep -c '^src/')" -gt 3 ]; then
             RESET_HINT="\n\nThis update changed how DeckOps sets up games.\nIf anything acts up, open Settings and use Reset Config,\nthen set up your games again."
         fi

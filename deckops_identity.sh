@@ -1,4 +1,8 @@
 #!/bin/bash
+# shellcheck disable=SC2034
+# The assignments below are this file's API: launcher.sh, install.sh and
+# deckops_uninstall.sh source it and read the variables, so a per-file
+# ShellCheck run cannot see the uses.
 # deckops_identity.sh — Branch identity for shell scripts
 #
 # Sourced by install.sh, launcher.sh, and deckops_uninstall.sh.

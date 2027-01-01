@@ -26,9 +26,14 @@ projects remain responsible for their own code and distribution.
 
 ## Dependencies
 
-Python Qt dependencies are pinned in `requirements.txt` and
-`requirements-pyqt5.txt`. Update those versions deliberately together, then
-run the test suite before shipping.
+Python dependencies are pinned with sha256 hashes in `requirements.txt` and
+`requirements-pyqt5.txt` (runtime) and `requirements-dev.txt` (test, lint and
+coverage tools, plus both Qt runtimes). pip verifies every downloaded wheel
+against the digests PyPI publishes for the pinned release, all platforms
+included. Update versions deliberately together -- replace a package's whole
+hash block -- then run the test suite before shipping. CI installs from
+`requirements-dev.txt`, so a lock that no longer resolves or verifies fails
+there first.
 
 ## Reporting
 

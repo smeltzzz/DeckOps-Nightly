@@ -16,3 +16,6 @@ DeckOps.zip
 deckops.json.corrupt-*
 deckops.json.corrupt-*.noticed
 assets/images/headers/
+# Coverage data (main process and COVERAGE_PROCESS_START subprocesses)
+.coverage
+.coverage.*

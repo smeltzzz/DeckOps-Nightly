@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Lint and test (Linux, Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      # Qt's platform plugin needs these system libraries even offscreen;
+      # shellcheck guards the shipped scripts at the same bar they pass locally.
+      - name: Install system libraries and ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-0 libgl1 libegl1 libfontconfig1 libxkbcommon0 libdbus-1-3 shellcheck
+
+      # Hash-locked (requirements-dev.txt): pip verifies every wheel it
+      # downloads against the sha256 digests published on PyPI.
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: python -m ruff check .
+
+      - name: Shell syntax and ShellCheck
+        run: |
+          for f in $(find . -name '*.sh' -not -path './.git/*' -not -path './.venv/*'); do
+            bash -n "$f"
+          done
+          shellcheck -S warning install.sh launcher.sh prelaunch.sh \
+            deckops_identity.sh deckops_uninstall.sh \
+            assets/LAN/lan_server.sh assets/LAN/launcher_offline.sh
+
+      # One matrix cell also measures coverage. COVERAGE_PROCESS_START lets
+      # helper subprocesses (prelaunch.py, cache_cleanup.py, fovwatch.py)
+      # record their own .coverage.* files; `coverage combine` merges the
+      # ones that land in the workspace (tests that run helpers from temp
+      # directories contribute main-process coverage only). The fail_under
+      # gate lives in pyproject.toml. tests/conftest.py saves the main
+      # process's data before its hard exit, so no data is lost there.
+      - name: Test with coverage
+        if: matrix.python-version == '3.12'
+        env:
+          COVERAGE_PROCESS_START: ${{ github.workspace }}/pyproject.toml
+        run: |
+          coverage run -m pytest -q
+          coverage combine
+          coverage report
+
+      - name: Test
+        if: matrix.python-version != '3.12'
+        run: python -m pytest -q
+
+  test-windows:
+    name: Test (Windows, Python 3.12)
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: python -m ruff check .
+
+      # Shell, flock, symlink and file-mode tests skip on Windows by design
+      # (see AGENTS.md); this job covers the PyQt5 fallback and the offline
+      # launcher paths that only run there.
+      - name: Test
+        run: python -m pytest -q

@@ -68,6 +68,28 @@ def pytest_sessionfinish(session, exitstatus):
     _EXIT["status"] = int(exitstatus)
 
 
+def _save_coverage():
+    """Write coverage data before the hard exit in pytest_unconfigure.
+
+    os._exit skips atexit handlers, which is how `coverage run` normally
+    saves its data file -- without this, a coverage run produced no data
+    at all and coverage could not be measured or gated. Subprocesses get
+    their own data files via coverage's COVERAGE_PROCESS_START startup
+    when that environment variable is set (CI does this); `coverage
+    combine` merges them afterwards.
+    """
+    try:
+        import coverage
+    except ImportError:
+        return
+    cov = coverage.Coverage.current()
+    if cov is not None:
+        try:
+            cov.save()
+        except Exception:
+            pass
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_unconfigure(config):
     # PyQt tears down the QApplication and the module-level widget wrappers in
@@ -77,6 +99,7 @@ def pytest_unconfigure(config):
     qt = sys.modules.get("qt")
     app_cls = getattr(qt, "QApplication", None) if qt else None
     if _EXIT["status"] is not None and app_cls is not None and app_cls.instance() is not None:
+        _save_coverage()
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(_EXIT["status"])
