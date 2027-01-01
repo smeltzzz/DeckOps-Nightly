@@ -447,7 +447,7 @@ check_for_updates() {
         CHANGED_FILES=$(printf '%s\n' "$PARSED" | awk -F '\t' '$1 == "M" {print $2}')
         FILE_COUNT=$(printf '%s\n' "$PARSED" | grep -c .)
         UPDATE_TEXT="An update is available. ${FILE_COUNT} file(s) changed."
-        # Mirrors ui_manage._reset_hint: config.py or more than 3 src/ files changed
+        # Mirrors update_manifest.reset_hint: src/config.py or more than 3 src/ files changed
         # Here-string, not echo | grep -q: under pipefail an early grep match
         # can SIGPIPE the echo and read as failure (SC2337).
         if grep -qx 'src/config.py' <<<"$CHANGED_FILES" || \
