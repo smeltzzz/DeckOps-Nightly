@@ -7,7 +7,7 @@ Extracted from ui_qt.py — all hardcoded stack indices replaced with named look
 """
 from i18n import tr
 
-import os, re, subprocess, sys, shutil, threading, time, json, urllib.request, urllib.error, urllib.parse, compileall
+import os, subprocess, sys, shutil, threading, time, json, urllib.request, urllib.error, urllib.parse, compileall
 from contextlib import nullcontext
 
 from qt import (
@@ -41,6 +41,7 @@ from ui_constants import (
 
 from guide_text import how_to_start_text
 from identity import GITHUB_USER, GITHUB_REPO
+from update_manifest import _protected, parse_tree, reset_hint, valid_commit_sha
 from log import get_logger
 
 _log = get_logger(__name__)
@@ -171,13 +172,7 @@ def _card_modes(keys, installed):
     return modes
 
 
-# VERSION is per install; the legacy music download is also local data.
-_PROTECTED = ("deckops.json", "VERSION", "assets/music/background.mp3")
 _HDR = {"User-Agent": "DeckOps"}
-
-
-def _protected(path: str) -> bool:
-    return path.startswith("logs/") or path in _PROTECTED
 
 
 def _tree(api: str, sha: str) -> dict:
@@ -185,21 +180,7 @@ def _tree(api: str, sha: str) -> dict:
     req = urllib.request.Request(f"{api}/git/trees/{sha}?recursive=1", headers=_HDR)
     with urllib.request.urlopen(req, timeout=15) as r:
         d = json.loads(r.read())
-    if d.get("truncated"):
-        raise RuntimeError("GitHub's file list came back incomplete")
-    from update_manifest import _path as _manifest_path
-    out = {}
-    for e in d.get("tree", []):
-        if e.get("type") != "blob":
-            continue
-        path = _manifest_path(e.get("path"), allow_protected=True)
-        sha = str(e.get("sha", ""))
-        if not re.fullmatch(r"[0-9a-f]{40}", sha):
-            raise RuntimeError("GitHub returned an invalid file hash")
-        if e.get("mode") not in ("100644", "100755"):
-            raise RuntimeError("GitHub returned an unsupported file mode")
-        out[path] = (sha, e["mode"], e.get("size", 0))
-    return out
+    return parse_tree(d)
 
 
 # {path: (size, mtime_ns, blob sha)}: an update check re-hashed every file in
@@ -275,7 +256,7 @@ def _remote_changes(removed: bool = False):
     api = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}"
     with urllib.request.urlopen(urllib.request.Request(f"{api}/commits/main", headers=_HDR), timeout=10) as r:
         remote_sha = json.loads(r.read()).get("sha", "")
-    if not isinstance(remote_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", remote_sha):
+    if not valid_commit_sha(remote_sha):
         raise RuntimeError("GitHub returned no valid commit")
     want = _tree(api, remote_sha)
     stale = {}
@@ -301,8 +282,7 @@ def _remote_changes(removed: bool = False):
 
 
 def _reset_hint(names) -> bool:
-    # Mirrors launcher.sh RESET_HINT: config.py or more than 3 src/ files changed
-    return "src/config.py" in names or sum(n.startswith("src/") for n in names) > 3
+    return reset_hint(names)
 
 
 def _rate_limited(ex) -> bool:
@@ -332,7 +312,7 @@ def _quick_update_check(timeout: int = 8):
     except Exception as ex:
         _log.info("startup update check skipped: %s", ex)
         return None
-    if not isinstance(remote_sha, str) or len(remote_sha) != 40:
+    if not valid_commit_sha(remote_sha):
         return None
     return remote_sha != local_sha
 

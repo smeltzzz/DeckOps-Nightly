@@ -215,6 +215,43 @@ def tree_paths(data):
             and isinstance(e.get("path"), str) and "\n" not in e["path"]]
 
 
+def valid_commit_sha(value):
+    """True when value is a full lowercase Git commit SHA-1."""
+    return isinstance(value, str) and _SHA.fullmatch(value) is not None
+
+
+def parse_tree(data):
+    """{path: (blob sha, mode, size)} from a GitHub git-tree response.
+
+    The one validation of tree data the update check uses: a truncated
+    list, a malformed hash or an unsupported file mode rejects the whole
+    tree, and paths go through _path (protected paths are kept, with
+    allow_protected=True, for callers to filter via _protected).
+    """
+    if not isinstance(data, dict) or data.get("truncated"):
+        raise ValueError("GitHub's file list came back incomplete")
+    out = {}
+    for entry in data.get("tree") or []:
+        if not isinstance(entry, dict) or entry.get("type") != "blob":
+            continue
+        path = _path(entry.get("path"), allow_protected=True)
+        sha = entry.get("sha", "")
+        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+            raise ValueError("GitHub returned an invalid file hash")
+        if entry.get("mode") not in ("100644", "100755"):
+            raise ValueError("GitHub returned an unsupported file mode")
+        out[path] = (sha, entry["mode"], entry.get("size", 0))
+    return out
+
+
+def reset_hint(names):
+    """True when an update touches src/config.py or more than three src/
+    files, so the prompts suggest Reset Config afterwards. launcher.sh
+    mirrors this policy in shell; keep the two in step."""
+    names = list(names)
+    return "src/config.py" in names or sum(n.startswith("src/") for n in names) > 3
+
+
 def obsolete_files(install_dir, current_files, previous_files):
     """Files an older DeckOps shipped that the current version no longer has.
 

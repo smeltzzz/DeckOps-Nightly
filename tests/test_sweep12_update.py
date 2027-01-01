@@ -312,3 +312,49 @@ def recover_update(install_dir):
         self.assertIn("already open", result.stderr)
         self.assertTrue(journal.exists())
         self.assertTrue(self.version.exists())
+
+
+class SharedUpdateHelpersTests(unittest.TestCase):
+    """parse_tree/reset_hint/valid_commit_sha: the one validation the
+    launcher-side manifest code and ui_manage's update check share."""
+
+    def test_valid_commit_sha(self):
+        self.assertTrue(updates.valid_commit_sha("a" * 40))
+        self.assertTrue(updates.valid_commit_sha("0123456789abcdef" * 2 + "01234567"))
+        for bad in ("A" * 40, "g" * 40, "a" * 39, "a" * 41, "", None, 42):
+            self.assertFalse(updates.valid_commit_sha(bad), bad)
+
+    def test_parse_tree_keeps_protected_and_skips_non_blobs(self):
+        data = {"tree": [
+            {"path": "src/main.py", "type": "blob", "sha": "a" * 40, "mode": "100644", "size": 5},
+            {"path": "VERSION", "type": "blob", "sha": "b" * 40, "mode": "100644"},
+            {"path": "src", "type": "tree", "sha": "c" * 40, "mode": "040000"},
+        ]}
+        out = updates.parse_tree(data)
+        self.assertEqual(out["src/main.py"], ("a" * 40, "100644", 5))
+        self.assertEqual(out["VERSION"], ("b" * 40, "100644", 0))
+        self.assertNotIn("src", out)
+
+    def test_parse_tree_rejects_bad_data(self):
+        def one(**entry):
+            base = {"path": "src/main.py", "type": "blob", "sha": "a" * 40, "mode": "100644"}
+            base.update(entry)
+            return {"tree": [base]}
+
+        with self.assertRaises(ValueError):
+            updates.parse_tree({"truncated": True, "tree": []})
+        with self.assertRaises(ValueError):
+            updates.parse_tree(one(sha="not-hex"))
+        with self.assertRaises(ValueError):
+            updates.parse_tree(one(mode="120000"))
+        with self.assertRaises(ValueError):
+            updates.parse_tree(one(path="../escape.py"))
+        with self.assertRaises(ValueError):
+            updates.parse_tree(None)
+
+    def test_reset_hint_policy(self):
+        self.assertTrue(updates.reset_hint({"src/config.py"}))
+        self.assertTrue(updates.reset_hint({"src/a.py": 1, "src/b.py": 2, "src/c.py": 3, "src/d.py": 4}))
+        self.assertFalse(updates.reset_hint({"src/a.py", "src/b.py", "src/c.py"}))
+        self.assertFalse(updates.reset_hint({"README.md", "install.sh"}))
+        self.assertFalse(updates.reset_hint(set()))
