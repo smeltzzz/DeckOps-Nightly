@@ -67,7 +67,9 @@ jobs:
           COVERAGE_PROCESS_START: ${{ github.workspace }}/pyproject.toml
         run: |
           coverage run -m pytest -q
-          coverage combine
+          # combine exits 1 when no subprocess data files landed in the
+          # workspace, so only run it when there is something to merge.
+          if ls .coverage.* >/dev/null 2>&1; then coverage combine; fi
           coverage report
 
       - name: Test
