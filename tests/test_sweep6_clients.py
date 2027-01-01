@@ -334,7 +334,7 @@ class Iw3spManifestTests(_TmpCase):
     def test_mod_exe_missing_after_install_raises(self):
         game = self.root / "cod4"
         game.mkdir()
-        manifest = [["iw3sp_mod.exe", 3, "a" * 40]]
+        manifest = [["iw3sp_mod.exe", 3, iw3sp._PINNED_SHA1["iw3sp_mod.exe"]]]
         # The download "succeeds" but the swap never lands the exe
         with patch.object(iw3sp, "_get_manifest", return_value=manifest), \
              patch.object(iw3sp, "_download", side_effect=lambda u, d, *a, **k: Path(d).write_bytes(b"x")), \

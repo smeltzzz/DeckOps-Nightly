@@ -30,6 +30,24 @@ METADATA_FILE = "deckops_iw3sp.json"
 COD4_APPID    = "7940"
 MOD_EXE       = "iw3sp_mod.exe"
 
+# SHA-1 fingerprints of IW3SP-MOD's executable code (the exe, game.dll and
+# the Miles sound drivers the game loads), embedded in DeckOps. The CDN
+# manifest's hashes are same-server assertions; these pins are what a
+# manifest entry is checked against before anything downloads, so a
+# replaced binary -- or a manifest rewritten to match one -- is refused.
+# Data files (.ff/.iwd/.bmp) stay verified against the manifest alone.
+# Refresh deliberately when upstream ships a new build.
+_PINNED_SHA1 = {
+    "iw3sp_mod.exe": "990dfd9a2782ff9aeb1b15f8e94900cb35a998b3",
+    "game.dll": "f709023e6ddb81d8507fdee45145042eb6e74f83",
+    "iw3sp_data/miles/milesEq.flt": "f19709fb1775484ace2a3ae4cd60e0103a400846",
+    "iw3sp_data/miles/mssds3d.flt": "b2e5f2577e9c5ad48ea6e3ab88334474c83f50b9",
+    "iw3sp_data/miles/mssdsp.flt": "abb09177458a4283e97ca227ecb0be875503866a",
+    "iw3sp_data/miles/msseax.flt": "4f093579d7c27744483490c463ba2cf98cc66b1d",
+    "iw3sp_data/miles/mssmp3.asi": "591990c830edf21fa5884159b40b28d41089deaa",
+    "iw3sp_data/miles/mssvoice.asi": "93256567b5bec9833a4e0cbd7c1344815e25521c",
+}
+
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -115,6 +133,12 @@ def install_iw3sp(game: dict, steam_root: str,
         dest = safe_manifest_path(install_dir, n)
         if not isinstance(sz, int) or sz < 0 or not isinstance(h, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", h):
             raise ValueError(f"invalid IW3SP-MOD manifest entry: {n!r}")
+        pin = _PINNED_SHA1.get(n)
+        if pin is not None and h.lower() != pin:
+            raise RuntimeError(
+                f"IW3SP-MOD's {os.path.basename(n)} changed since this DeckOps "
+                "version was made. Nothing was downloaded; DeckOps needs an "
+                "update before it can verify that file.")
         validated.append((n, sz, h, dest))
     todo = [(n, sz, h, dest) for n, sz, h, dest in validated
             if not (os.path.isfile(dest) and _sha1(dest) == h.lower())]

@@ -651,7 +651,7 @@ def _validate_digest(digest: str):
     algo, sep, want = str(digest).partition(":")
     if not sep or not want.strip():
         raise ValueError(f"malformed digest {digest!r}: expected 'algo:hex'")
-    if algo != "gitblob" and algo not in hashlib.algorithms_available:
+    if algo not in ("gitblob", "blake3") and algo not in hashlib.algorithms_available:
         raise ValueError(f"unsupported digest algorithm {algo!r}")
 
 
@@ -661,6 +661,15 @@ def _check_digest(path: str, digest: str):
         # A git object id, as GitHub's contents API reports for a file:
         # sha1 over "blob <size>\0" followed by the content.
         h = hashlib.sha1(b"blob %d\0" % os.path.getsize(path))
+    elif algo == "blake3":
+        # The IW4x DLC manifest publishes blake3 (not in hashlib); the blake3
+        # package is a separate, non-fatal install step (requirements-blake3).
+        try:
+            import blake3 as _blake3
+        except ImportError as ex:
+            raise IOError("the blake3 package is not installed; "
+                          "reopen DeckOps to finish installing it") from ex
+        h = _blake3.blake3()
     else:
         h = hashlib.new(algo)
     with open(path, "rb") as f:

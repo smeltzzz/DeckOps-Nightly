@@ -301,6 +301,19 @@ if [ "$QT6_OK" = 0 ] && ! "$VENV_PYTHON" -c "from PyQt5.QtWidgets import QApplic
     success "PyQt5 installed."
 fi
 
+# BLAKE3 hashes the IW4x DLC downloads (see requirements-blake3.txt). Kept
+# separate and non-fatal: a system with no matching wheel still gets its UI,
+# and the DLC path falls back to size checks, saying so in its log.
+if ! "$VENV_PYTHON" -c "import blake3" &>/dev/null && [ -f "$INSTALL_DIR/requirements-blake3.txt" ]; then
+    info "Installing BLAKE3 (for DLC download checks)..."
+    if "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check \
+            -r "$INSTALL_DIR/requirements-blake3.txt"; then
+        success "BLAKE3 installed."
+    else
+        warn "BLAKE3 install failed; DLC downloads will use size checks only."
+    fi
+fi
+
 # ── step 5: .desktop entry ────────────────────────────────────────────────────
 info "Creating application shortcut..."
 

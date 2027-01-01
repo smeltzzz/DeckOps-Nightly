@@ -559,7 +559,7 @@ class SpModStagingTests(unittest.TestCase):
         import sp_mod
 
         release = ("https://example.invalid/download/v0.1.3/iw-pad.zip", "sha256:" + "a" * 64)
-        digests = {src: "sha1:" + "a" * 40
+        digests = {src: "sha1:" + sp_mod._CDN_PINNED_SHA1[src]
                    for src, _ in sp_mod._SP_MOD_CONFIG[game_key]["cdn_files"]}
 
         def download(url, dest, on_progress=None, label="", **kw):

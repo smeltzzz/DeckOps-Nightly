@@ -6,7 +6,9 @@ a later launch undo an interrupted update before running any updated modules.
 """
 
 from contextlib import contextmanager
+import base64
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -241,6 +243,137 @@ def parse_tree(data):
         if entry.get("mode") not in ("100644", "100755"):
             raise ValueError("GitHub returned an unsupported file mode")
         out[path] = (sha, entry["mode"], entry.get("size", 0))
+    return out
+
+
+# The maintainer's RSA public key for signed updates (see scripts/sign_update.py
+# and SECURITY.md). None means signature checking is not turned on yet: updates
+# are authenticated by GitHub over HTTPS only, as before. Once a key is embedded
+# here, both the launcher and the in-app checker refuse any update whose tree
+# does not carry a valid signature in update.sig at the target commit.
+UPDATE_PUBLIC_KEY_PEM = None
+
+_UPDATE_SIG_PATH = "update.sig"
+
+
+def canonical_tree_bytes(tree):
+    """The exact bytes a release signature covers: one "path blob-sha mode
+    size" line per file, sorted by path. Protected paths (VERSION, deckops.json,
+    logs/, the bundled music) and update.sig itself are excluded, so signing,
+    committing the signature, and signing again converge on the same bytes."""
+    lines = []
+    for path in sorted(tree):
+        if path == _UPDATE_SIG_PATH or _protected(path):
+            continue
+        sha, mode, size = tree[path]
+        lines.append(f"{path} {sha} {mode} {size}\n")
+    return "".join(lines).encode("utf-8")
+
+
+def _der_tlv(buf, pos):
+    """One DER element at pos: (tag, value start, value end)."""
+    tag = buf[pos]
+    length = buf[pos + 1]
+    pos += 2
+    if length & 0x80:
+        n = length & 0x7F
+        if not 1 <= n <= 4:
+            raise ValueError("bad DER length")
+        length = int.from_bytes(buf[pos:pos + n], "big")
+        pos += n
+    if pos + length > len(buf):
+        raise ValueError("truncated DER")
+    return tag, pos, pos + length
+
+
+def _rsa_public_key(pem):
+    """(n, e) from a PEM SubjectPublicKeyInfo RSA key."""
+    der = base64.b64decode(
+        "".join(line for line in pem.splitlines() if line and not line.startswith("-----")))
+    tag, start, _ = _der_tlv(der, 0)
+    if tag != 0x30:
+        raise ValueError("not a public key")
+    tag, _, alg_end = _der_tlv(der, start)
+    tag, bs, be = _der_tlv(der, alg_end)
+    if tag != 0x03 or der[bs] != 0:
+        raise ValueError("bad key bit string")
+    rsa = der[bs + 1:be]
+    tag, s, _ = _der_tlv(rsa, 0)                 # RSAPublicKey SEQUENCE
+    tag, ns, ne = _der_tlv(rsa, s)               # INTEGER n
+    tag, es, ee = _der_tlv(rsa, ne)              # INTEGER e
+    return int.from_bytes(rsa[ns:ne], "big"), int.from_bytes(rsa[es:ee], "big")
+
+
+_SHA256_DIGESTINFO = (bytes.fromhex("3031300d060960864801650304020105000420"),
+                      bytes.fromhex("302f300b0609608648016503040201" "0420"))
+
+
+def _rsa_sha256_verify(pem, data, sig):
+    """RSASSA-PKCS1-v1_5 / SHA-256 check in plain Python (the cod4r approach):
+    the desktop launcher runs before any venv exists, so the check must not
+    depend on optional packages or external tools."""
+    n, e = _rsa_public_key(pem)
+    k = (n.bit_length() + 7) // 8
+    if len(sig) != k:
+        return False
+    s = int.from_bytes(sig, "big")
+    if s >= n:
+        return False
+    em = pow(s, e, n).to_bytes(k, "big")
+    digest = hashlib.sha256(data).digest()
+    for prefix in _SHA256_DIGESTINFO:
+        t = prefix + digest
+        expected = b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t
+        if hmac.compare_digest(em, expected):
+            return True
+    return False
+
+
+def verify_update_signature(tree, signature_b64):
+    """True when this tree may be installed. With no public key embedded,
+    signature checking is off and every tree passes (the pre-signing trust
+    model). Once a key is embedded, a missing or invalid signature fails."""
+    if UPDATE_PUBLIC_KEY_PEM is None:
+        return True
+    if not signature_b64:
+        return False
+    try:
+        sig = base64.b64decode("".join(str(signature_b64).split()), validate=True)
+        return _rsa_sha256_verify(UPDATE_PUBLIC_KEY_PEM, canonical_tree_bytes(tree), sig)
+    except (ValueError, IndexError):
+        return False
+
+
+_SUBJECT_PREFIX = re.compile(
+    r"^(feat|fix|refactor|perf|docs|chore|style|test|build|ci|revert|hotfix)"
+    r"(\([^)]*\))?!?:\s+", re.IGNORECASE)
+
+
+def whats_new_subjects(data, limit=6):
+    """Plain, player-facing one-liners from a GitHub comparison, newest first:
+    commit subjects with conventional-commit prefixes stripped and merge
+    commits dropped, de-duplicated and capped for a small dialog."""
+    commits = data.get("commits") if isinstance(data, dict) else None
+    if not isinstance(commits, list):
+        return []
+    out, seen = [], set()
+    for entry in reversed(commits):
+        message = ""
+        if isinstance(entry, dict):
+            message = (entry.get("commit") or {}).get("message") or ""
+        subject = next((ln.strip() for ln in str(message).splitlines() if ln.strip()), "")
+        if not subject or subject.lower().startswith("merge "):
+            continue
+        subject = _SUBJECT_PREFIX.sub("", subject, count=1).strip()
+        if len(subject) > 80:
+            subject = subject[:79].rstrip() + "\u2026"
+        key = subject.lower()
+        if not subject or key in seen:
+            continue
+        seen.add(key)
+        out.append(subject)
+        if len(out) >= limit:
+            break
     return out
 
 
@@ -647,6 +780,16 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["compare"]:
             for row in compare(json.load(sys.stdin)):
                 print("\t".join(row))
+        elif sys.argv[1:] == ["whatsnew"]:
+            for subject in whats_new_subjects(json.load(sys.stdin)):
+                print(subject)
+        elif len(sys.argv) == 4 and sys.argv[1] == "verify-signature":
+            with open(sys.argv[2], encoding="utf-8") as stream:
+                tree = parse_tree(json.load(stream))
+            with open(sys.argv[3], encoding="utf-8") as stream:
+                signature = stream.read()
+            if not verify_update_signature(tree, signature):
+                raise ValueError("update signature does not match")
         elif len(sys.argv) == 4 and sys.argv[1] == "verify":
             if not verify(sys.argv[2], sys.argv[3]):
                 raise ValueError("download does not match GitHub")

@@ -116,7 +116,9 @@ class IwSpStagingTests(_TmpCase):
         def fake_download(url, dest, *a, **k):
             Path(dest).write_bytes(data)
 
+        # Staging behaviour is under test here, not the embedded fingerprints.
         with patch.object(iw3sp, "_get_manifest", return_value=manifest), \
+                patch.object(iw3sp, "_PINNED_SHA1", {}), \
                 patch.object(iw3sp, "_download", side_effect=fake_download):
             iw3sp.install_iw3sp({"install_dir": str(game)}, "", "", "", source="own")
         self.assertFalse(stale.exists())
