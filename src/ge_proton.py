@@ -322,13 +322,18 @@ def _validate_tar_members(tar: tarfile.TarFile, dest: str):
             links.add(os.path.normpath(os.path.relpath(target, dest)))
         if m.isdev() or m.isfifo() or m.ischr() or m.isblk():
             raise RuntimeError(f"device file in GE-Proton archive: {m.name!r}")
+        # Match tarfile's "data" filter: no setuid/setgid/sticky, no
+        # group/other write. Masking the shared TarInfo objects here is
+        # what makes the in-process fallback extraction in
+        # _safe_extractall safe; the system-tar path ignores member modes.
+        m.mode &= 0o755
 
 
 def _safe_extractall(tar: tarfile.TarFile, dest: str):
     """extractall that can't write outside dest. Uses tarfile's "data"
     filter where available (Python 3.12, backported to 3.11.4+), otherwise
-    the same checks by hand: no absolute or ../ member names, no links
-    pointing outside dest, no device files."""
+    _validate_tar_members' checks by hand: no absolute or ../ member names,
+    no links pointing outside dest, no device files, plus its size caps."""
     # CVE-2025-4517/4138/4330 and CVE-2024-12718: unpatched builds of the
     # "data" filter can be bypassed by hard links whose target walks up with
     # "..". Python's advisory mitigation: refuse those before extracting.
@@ -338,37 +343,13 @@ def _safe_extractall(tar: tarfile.TarFile, dest: str):
     if hasattr(tarfile, "data_filter"):
         tar.extractall(dest, filter="data")
         return
-    root = os.path.realpath(dest)
-    def inside(path):
-        p = os.path.realpath(path)
-        return p == root or p.startswith(root + os.sep)
-    # Nothing is on disk yet, so realpath() can't follow links that earlier
-    # members will create. Track symlink members and refuse any path that
-    # walks through one, or a chain like "d -> ." then "s -> d/d/../.." would
-    # pass the text check and land outside dest once extracted.
-    links = set()
-    def through_link(path):
-        parts = os.path.normpath(os.path.relpath(path, dest)).split(os.sep)
-        return any(os.sep.join(parts[:i]) in links for i in range(1, len(parts)))
-    for m in tar.getmembers():
-        target = os.path.join(dest, m.name)
-        if os.path.isabs(m.name) or not inside(target) or through_link(target):
-            raise RuntimeError(f"unsafe path in GE-Proton archive: {m.name!r}")
-        if m.issym():      # relative to the link's own folder
-            link_target = os.path.join(os.path.dirname(target), m.linkname)
-        elif m.islnk():    # hard links name another member, relative to dest
-            link_target = os.path.join(dest, m.linkname)
-        else:
-            link_target = None
-        if link_target is not None and (os.path.isabs(m.linkname) or not inside(link_target)
-                                        or through_link(link_target + os.sep + "x")):
-            raise RuntimeError(f"unsafe link in GE-Proton archive: {m.name!r} -> {m.linkname!r}")
-        if m.issym():
-            links.add(os.path.normpath(os.path.relpath(target, dest)))
-        if m.isdev() or m.isfifo() or m.ischr() or m.isblk():
-            raise RuntimeError(f"device file in GE-Proton archive: {m.name!r}")
-        # Match the "data" filter: no setuid/setgid/sticky, no group/other write
-        m.mode &= 0o755
+    # No data filter on this Python: run the one validator
+    # _extract_atomically also runs before handing the archive to system
+    # tar (nothing is on disk yet, so it tracks symlink members and
+    # refuses paths through them), then extract in-process. The validator
+    # also masks setuid/setgid/group-write bits off the member objects,
+    # matching the data filter above.
+    _validate_tar_members(tar, dest)
     tar.extractall(dest)
 
 

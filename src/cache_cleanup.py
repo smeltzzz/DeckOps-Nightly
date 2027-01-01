@@ -120,6 +120,13 @@ def _nuke_shader_cache_dir(appid_str: str):
     on next launch, and the game's real shader work happens inside
     Heroic's Proton runtime which stores its cache elsewhere.
     """
+    # appid_str comes from our own tables (a Steam appid or a CRC-derived
+    # shortcut id), never from user input -- but this function rmtree()s,
+    # so refuse anything that is not a plain directory name before joining.
+    if (not appid_str or appid_str in (".", "..")
+            or os.path.basename(appid_str) != appid_str):
+        _log.warning("refusing shader cache cleanup for unsafe appid %r", appid_str)
+        return False
     ok = True
     for base in _shadercache_dirs():
         cache_dir = os.path.join(base, appid_str)
@@ -245,12 +252,12 @@ def launch_game(game_key: str, source: str):
     # run to silently attach to an old instance or fail entirely.
     try:
         subprocess.run(
-            ["flatpak", "kill", HEROIC_FLATPAK_ID],
+            ["/usr/bin/flatpak", "kill", HEROIC_FLATPAK_ID],
             capture_output=True, timeout=5,
         )
         time.sleep(1)
     except Exception:
-        _log.debug("cache rebuild trigger failed", exc_info=True)
+        _log.debug("stale Heroic kill failed", exc_info=True)
 
     # Run flatpak and wait for it to exit. This keeps the parent
     # process alive so Steam sees the game as running. Without this,

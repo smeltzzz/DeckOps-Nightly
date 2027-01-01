@@ -15,7 +15,6 @@ ignore = [
     # Style-only bugbear rules.
     "B007",
     "B008",
-    "B904",
     "B905",
 ]
 
