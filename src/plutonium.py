@@ -110,7 +110,7 @@ def fetch_bootstrapper(dest: str, prog=lambda m: None, keep_existing: bool = Fal
             dest=dest,
             label="Plutonium bootstrapper",
             cause=ex2,
-        )
+        ) from ex2
 
 
 # ── game metadata ─────────────────────────────────────────────────────────────
@@ -309,10 +309,10 @@ def launch_bootstrapper(proton_path: str, on_progress=None, steam_root: str = No
     )
     try:
         _wait(proc, timeout=1800)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as ex:
         from proc import terminate_tree
         terminate_tree(proc)
-        raise RuntimeError("Plutonium setup did not finish within 30 minutes")
+        raise RuntimeError("Plutonium setup did not finish within 30 minutes") from ex
     prog(30, "Plutonium closed.")
 
 

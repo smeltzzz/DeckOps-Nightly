@@ -693,7 +693,7 @@ def install_cod4x(game: dict, steam_root: str, proton_path: str,
                 cause=RuntimeError(
                     f"Primary (cod4x.ovh): {e} — Fallback (archive.org): {e2}"
                 ),
-            )
+            ) from e2
 
     # ── Step 2b: Switching from CoD4R ────────────────────────────────────
     # CoD4x needs the stock iw3mp.exe and mss32.dll (setup.exe keeps the

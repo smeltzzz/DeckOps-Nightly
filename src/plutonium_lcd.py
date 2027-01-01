@@ -1115,7 +1115,7 @@ def launch_bootstrapper_lcd(on_progress=None):
     except DownloadError:
         raise
     except Exception as ex:
-        raise RuntimeError(f"Failed to download plutonium.exe: {ex}")
+        raise RuntimeError(f"Failed to download plutonium.exe: {ex}") from ex
 
     # 4. Resolve GE-Proton version. We need this for the bootstrap
     #    GamesConfig wineVersion block so Heroic uses GE-Proton (not its
@@ -1159,10 +1159,10 @@ def launch_bootstrapper_lcd(on_progress=None):
         # Fire and forget, but collect its exit status when it ends: an unreaped
         # child stays a zombie for as long as DeckOps runs
         threading.Thread(target=proc.wait, daemon=True).start()
-    except FileNotFoundError:
-        raise RuntimeError("flatpak command not found -- cannot launch HGL.")
+    except FileNotFoundError as ex:
+        raise RuntimeError("flatpak command not found -- cannot launch HGL.") from ex
     except Exception as ex:
-        raise RuntimeError(f"Failed to launch HGL bootstrapper: {ex}")
+        raise RuntimeError(f"Failed to launch HGL bootstrapper: {ex}") from ex
 
     prog(30, "HGL is launching Plutonium. Log in and close when done.")
 

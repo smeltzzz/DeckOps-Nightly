@@ -318,6 +318,7 @@ Terminal=false
 Type=Application
 Categories=Game;
 StartupNotify=true
+StartupWMClass=${XDG_ID:-deckops-nightly}
 DEOF
 then
     chmod +x "$DESKTOP_FILE"

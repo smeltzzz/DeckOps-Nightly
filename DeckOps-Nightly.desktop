@@ -10,6 +10,7 @@ Name[en]=DeckOps Nightly
 Name=DeckOps Nightly
 Path=
 StartupNotify=false
+StartupWMClass=deckops-nightly
 Terminal=true
 TerminalOptions=
 Type=Application
