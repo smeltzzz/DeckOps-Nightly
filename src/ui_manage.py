@@ -41,7 +41,9 @@ from ui_constants import (
 
 from guide_text import how_to_start_text
 from identity import GITHUB_USER, GITHUB_REPO
-from update_manifest import _protected, parse_tree, reset_hint, valid_commit_sha
+from update_manifest import (_protected, parse_tree, reset_hint, valid_commit_sha,
+                             verify_update_signature, whats_new_subjects)
+import update_manifest
 from log import get_logger
 
 _log = get_logger(__name__)
@@ -259,6 +261,7 @@ def _remote_changes(removed: bool = False):
     if not valid_commit_sha(remote_sha):
         raise RuntimeError("GitHub returned no valid commit")
     want = _tree(api, remote_sha)
+    _verify_signed_tree(remote_sha, want)
     stale = {}
     for path, (sha, mode, size) in want.items():
         if _protected(path):
@@ -279,6 +282,43 @@ def _remote_changes(removed: bool = False):
             _log.warning("could not list files of installed version %s", local_sha, exc_info=True)
     _save_blob_cache()
     return local_sha, remote_sha, stale, gone
+
+
+def _verify_signed_tree(remote_sha, want):
+    """Refuse the update when signature checking is switched on but GitHub's
+    tree for this commit carries no valid maintainer signature. A no-op until
+    a public key is embedded in update_manifest (see scripts/sign_update.py)."""
+    if update_manifest.UPDATE_PUBLIC_KEY_PEM is None:
+        return
+    sig_url = (f"https://raw.githubusercontent.com/{GITHUB_USER}/{GITHUB_REPO}"
+               f"/{remote_sha}/update.sig")
+    try:
+        req = urllib.request.Request(sig_url, headers=_HDR)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            signature = r.read().decode("utf-8", "replace")
+    except Exception as ex:
+        raise RuntimeError(
+            "This DeckOps update has no signature, so it was not installed. "
+            "Please try again later.") from ex
+    if not verify_update_signature(want, signature):
+        raise RuntimeError(
+            "This DeckOps update's signature does not match, so it was not "
+            "installed. Please try again later.")
+
+
+def _whats_new(local_sha, remote_sha):
+    """Player-readable subjects between the installed and latest commits.
+    Best-effort: being offline or rate-limited just means no list."""
+    if not valid_commit_sha(local_sha) or local_sha == remote_sha:
+        return []
+    try:
+        api = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}"
+        req = urllib.request.Request(f"{api}/compare/{local_sha}...{remote_sha}", headers=_HDR)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return whats_new_subjects(json.loads(r.read()))
+    except Exception as ex:
+        _log.info("what's-new lookup skipped: %s", ex)
+        return []
 
 
 def _reset_hint(names) -> bool:
@@ -326,6 +366,9 @@ def _check_update_status():
                 return "OK|You're up to date!"
             return f"UPDATE|{len(stale)} DeckOps file(s) need repair."
         hint = "\nReset Config recommended after updating." if _reset_hint(stale) else ""
+        news = _whats_new(local_sha, remote_sha)
+        if news:
+            hint += "\nWhat's new:\n" + "\n".join(f"• {subject}" for subject in news)
         return f"UPDATE|Update available — {len(stale)} file(s) to download.{hint}"
     except Exception as ex:
         _log.warning("Update check failed: %s", ex)

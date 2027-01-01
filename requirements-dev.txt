@@ -7,6 +7,7 @@
 # pip's hash mode requires an entry for every package it installs.
 -r requirements.txt
 -r requirements-pyqt5.txt
+-r requirements-blake3.txt
 
 pytest==9.2.0 \
     --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \

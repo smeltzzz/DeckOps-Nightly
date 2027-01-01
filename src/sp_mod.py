@@ -50,6 +50,36 @@ def cdn_digests() -> dict:
         return {}
 
 
+# SHA-1 fingerprints of the AlterWare SP clients, embedded in DeckOps. The
+# CDN's files.json digests are same-server assertions; downloads are checked
+# against these pins, so a replaced client (or a files.json rewritten to
+# match one) is refused. Refresh deliberately when upstream ships new builds.
+_CDN_PINNED_SHA1 = {
+    "iw4/iw4x-sp.exe": "1059505a6474144e9c3048e8c9dbc584268843d6",
+    "iw4/data/iw4sp.exe": "1cf28e6ba9c8b32de8598909e7b1e1ab5dedc106",
+    "iw5/iw5mp_server.exe": "79ff1f09058ea5b55bbcddcd67f31b7ab7517c6c",
+    "iw5/iw5-mod.exe": "fe9329045467f3b4746690951d24a675a0714f65",
+    "iw5/raw/scripts/sp/_cp.gsc": "040726e3e2f7af6567befc2aa04d9651c380cbb0",
+}
+
+
+def _check_cdn_pins(cdn_files, digests) -> list:
+    """[(cdn_path, local_path, "sha1:<pin>")] with every CDN digest checked
+    against the fingerprint embedded above. Raises on mismatch or a file
+    with no pin, so nothing downloads when upstream's list has moved."""
+    checked = []
+    for cdn_path, local_path in cdn_files:
+        pin = _CDN_PINNED_SHA1.get(cdn_path)
+        got = digests.get(cdn_path)
+        if pin is None or got != f"sha1:{pin}":
+            raise RuntimeError(
+                f"AlterWare's {os.path.basename(cdn_path)} changed since this "
+                "DeckOps version was made. Nothing was changed; DeckOps needs "
+                "an update before it can verify that file.")
+        checked.append((cdn_path, local_path, f"sha1:{pin}"))
+    return checked
+
+
 _SP_MOD_CONFIG = {
     "iw4sp": {
         "cdn_files": [
@@ -89,7 +119,7 @@ def install_sp_mod(game_key: str, install_dir: str, on_progress=None,
             "Could not verify the AlterWare game files (the digest list is "
             "missing or incomplete). Nothing was changed; try again when the "
             "connection is stable.")
-    cdn_files = [(cdn_path, local_path, digests[cdn_path]) for cdn_path, local_path in files]
+    cdn_files = _check_cdn_pins(files, digests)
     _fetch_iw_pad(game_key, install_dir, prog, release=_resolve_iw_pad(), cdn_files=cdn_files)
 
     if not own:

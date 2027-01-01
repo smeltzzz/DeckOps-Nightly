@@ -191,7 +191,8 @@ class ShellIntegrityTests(unittest.TestCase):
                 bundle.writestr("deckops-new/" + path,
                                 self.evil if bad_archive and path == "src/update_manifest.py" else data)
         body = (ROOT / which).read_text(encoding="utf-8")
-        start = body.index("fetch_archive_verifier() {")
+        start = body.index("signature_enforced() {") if "signature_enforced() {" in body \
+            else body.index("fetch_archive_verifier() {")
         if which == "install.sh":
             body = body[start:body.index('mkdir -p "$INSTALL_DIR"', start)]
             body += '\necho "RESULT=verified"\n'

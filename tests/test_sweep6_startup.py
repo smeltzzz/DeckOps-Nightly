@@ -436,8 +436,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$url" in
-    */commits/main) printf '{"sha": "%s"}\n' "$REMOTE_SHA" ;;
-    */compare/*) [ -f "$COMPARE_JSON" ] || exit 22; cat "$COMPARE_JSON" ;;
+    */commits/main) printf '{"sha": "%s"}\n' "$REMOTE_SHA" > "${out:-/dev/stdout}" ;;
+    */compare/*) [ -f "$COMPARE_JSON" ] || exit 22; cat "$COMPARE_JSON" > "${out:-/dev/stdout}" ;;
     https://raw.githubusercontent.com/*)
         rel="${url#https://raw.githubusercontent.com/*/*/*/}"
         cp "$RAW_DIR/$rel" "$out" 2>/dev/null || exit 22 ;;

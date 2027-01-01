@@ -45,7 +45,7 @@ class PathSafetyTests(unittest.TestCase):
                               os.path.normpath(p) == os.path.normpath(root / "safe") or real_islink(p)):
                 for bad in ("../outside", "/outside", "C:/outside", "safe/escaped"):
                     with self.subTest(bad=bad), patch.object(iw3sp, "_get_manifest", return_value=[
-                        ("iw3sp_mod.exe", 3, "a" * 40), (bad, 3, "b" * 40)]), \
+                        ("iw3sp_mod.exe", 3, iw3sp._PINNED_SHA1["iw3sp_mod.exe"]), (bad, 3, "b" * 40)]), \
                          patch.object(iw3sp, "_download") as download:
                         with self.assertRaises(ValueError):
                             iw3sp.install_iw3sp({"install_dir": tmp}, "", "", "", source="own")
@@ -200,7 +200,8 @@ class StagedInstallTests(unittest.TestCase):
             self.assertFalse(any(p.name.endswith(".deckops_old") for p in root.iterdir()))
 
     def _iw3(self, root, fail_on=None):
-        manifest = [("iw3sp_mod.exe", 7, "a" * 40), ("game.dll", 7, "b" * 40)]
+        manifest = [("iw3sp_mod.exe", 7, iw3sp._PINNED_SHA1["iw3sp_mod.exe"]),
+                    ("game.dll", 7, iw3sp._PINNED_SHA1["game.dll"])]
         def download(url, dest, *args, **kwargs):
             if fail_on and dest.endswith(fail_on):
                 raise IOError(f"{fail_on} failed")

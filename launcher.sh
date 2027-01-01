@@ -219,6 +219,25 @@ fi
 # from a separate commit-pinned raw download, not from the ZIP it is checking.
 # Check its blob against GitHub's tree before running it. This is repository/HTTPS
 # trust, not signature verification.
+# Signature checking is on only when a public key is embedded in the
+# installed update_manifest.py; until then these are no-ops and updates rely
+# on GitHub-over-HTTPS authentication alone (see SECURITY.md).
+signature_enforced() {
+    grep -q '^UPDATE_PUBLIC_KEY_PEM = "-----BEGIN PUBLIC KEY-----"' \
+        "$INSTALL_DIR/src/update_manifest.py" 2>/dev/null
+}
+
+verify_update_signature() {
+    # $1 = tree.json, $2 = remote sha. Downloads update.sig at that commit
+    # and checks it against the tree with the installed update_manifest.py.
+    signature_enforced || return 0
+    local sig_file="$UPDATE_DIR/update.sig"
+    curl -q -sfL --proto '=https' --proto-redir '=https' --max-time 15 \
+        "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$2/update.sig" \
+        -o "$sig_file" || return 1
+    python3 "$INSTALL_DIR/src/update_manifest.py" verify-signature "$1" "$sig_file"
+}
+
 fetch_archive_verifier() {
     local sha="$1" dir="$2"
     curl -q -sf --proto '=https' --max-time 20 \
@@ -282,11 +301,21 @@ stage_and_apply_update() {
 
     local FAILED=0
 
+    if signature_enforced; then
+        if ! curl -q -sf --proto '=https' --max-time 20 \
+                "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/git/trees/${REMOTE_SHA}?recursive=1" \
+                -o "$UPDATE_DIR/tree.json" || \
+           ! verify_update_signature "$UPDATE_DIR/tree.json" "$REMOTE_SHA"; then
+            FAILED=1
+        fi
+    fi
+
     if [ "$LOCAL_SHA" = "0" ]; then
         # Even a legacy installation with no local verifier needs a pinned,
         # verified archive. Never fall back to executing code from the ZIP.
         local TMPZIP="$UPDATE_DIR/archive.zip"
         if ! fetch_archive_verifier "$REMOTE_SHA" "$UPDATE_DIR" || \
+           ! verify_update_signature "$UPDATE_DIR/tree.json" "$REMOTE_SHA" || \
            ! curl -q -fsL --proto '=https' --proto-redir '=https' \
                 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 1800 \
                 "https://github.com/$GITHUB_USER/$GITHUB_REPO/archive/$REMOTE_SHA.zip" -o "$TMPZIP" || \
@@ -300,6 +329,8 @@ stage_and_apply_update() {
         # The comparison identifies deletions explicitly. A raw-file 404 is a
         # failed download, never evidence that a local file should be deleted.
         while IFS=$'\t' read -r action filepath blob_sha; do
+            # A failed signature/tree check above must not download anything.
+            [ "$FAILED" -eq 0 ] || break
             [ "$action" = "M" ] || continue
             case "$filepath" in
                 logs/*|deckops.json|VERSION|assets/music/background.mp3) continue ;;
@@ -388,6 +419,7 @@ stage_and_apply_update() {
 
 check_for_updates() {
     local LOCAL_SHA REMOTE_SHA CHANGED_FILES PARSED="" FILE_COUNT RESET_HINT="" UPDATE_TEXT=""
+    local COMPARE_TMP="" WHATS_NEW=""
     local COMPARED=false
     UPDATE_RESULT=""
 
@@ -420,13 +452,17 @@ check_for_updates() {
     # Success is the exit status: an empty list is a valid comparison.
     if [[ "$LOCAL_SHA" =~ ^[0-9a-f]{40}$ ]] && \
        [ -f "$INSTALL_DIR/src/update_manifest.py" ]; then
-        if PARSED=$(set -o pipefail; curl -q -sf --proto '=https' --proto-redir '=https' --max-time 15 \
+        COMPARE_TMP=$(mktemp)
+        if curl -q -sf --proto '=https' --proto-redir '=https' --max-time 15 \
                 "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/compare/${LOCAL_SHA}...${REMOTE_SHA}" \
-                | python3 "$INSTALL_DIR/src/update_manifest.py" compare); then
+                -o "$COMPARE_TMP" && \
+           PARSED=$(python3 "$INSTALL_DIR/src/update_manifest.py" compare < "$COMPARE_TMP"); then
             COMPARED=true
+            WHATS_NEW=$(python3 "$INSTALL_DIR/src/update_manifest.py" whatsnew < "$COMPARE_TMP" 2>/dev/null | sed 's/^/• /')
         else
             PARSED=""
         fi
+        rm -f "$COMPARE_TMP"
     fi
     if ! $COMPARED; then
         LOCAL_SHA="0"
@@ -447,6 +483,9 @@ check_for_updates() {
         CHANGED_FILES=$(printf '%s\n' "$PARSED" | awk -F '\t' '$1 == "M" {print $2}')
         FILE_COUNT=$(printf '%s\n' "$PARSED" | grep -c .)
         UPDATE_TEXT="An update is available. ${FILE_COUNT} file(s) changed."
+        if [ -n "$WHATS_NEW" ]; then
+            UPDATE_TEXT="${UPDATE_TEXT}\n\nWhat's new:\n${WHATS_NEW}"
+        fi
         # Mirrors update_manifest.reset_hint: src/config.py or more than 3 src/ files changed
         # Here-string, not echo | grep -q: under pipefail an early grep match
         # can SIGPIPE the echo and read as failure (SC2337).
