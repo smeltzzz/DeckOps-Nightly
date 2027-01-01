@@ -4,6 +4,7 @@ DeckOps Nightly is a Linux/SteamOS installer and PyQt desktop app that sets up C
 
 ## Commands
 
+- Dev environment: `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt` — pinned and hash-verified pytest/ruff/coverage plus both Qt runtimes, so no test skips for a missing Qt. Runtime installs use `requirements.txt` / `requirements-pyqt5.txt` (same hash treatment); when bumping a version, replace its whole `--hash` block with the digests PyPI publishes for that release.
 - `python -m ruff check .` — lint. `pyproject.toml` selects correctness rules only (`E9`, `F`, `B`), target py311, 120 columns.
 - `python -m pytest -q` — full suite. Tests are `unittest` style; pytest collects them cleanly.
 - Single test: `python -m pytest tests/test_reliability.py::TransactionTests::test_failed_full_apply_restores_all_old_files -q`
@@ -11,7 +12,7 @@ DeckOps Nightly is a Linux/SteamOS installer and PyQt desktop app that sets up C
 - To run everything on a Windows dev box, use a Linux container (`python:3.12-slim` plus apt `libglib2.0-0 libgl1 libegl1 libfontconfig1 libxkbcommon0 libdbus-1-3`, pip `pytest PyQt6 PyQt5`, `QT_QPA_PLATFORM=offscreen`; PyQt5 is needed for the offline-launcher tests) over a copy of the repo with `.sh`/`.py` converted to LF: a CRLF checkout breaks the shell tests even though git stores LF. Run as a non-root user, because a few `test_sweep5_startup.py` lock tests skip when `geteuid() == 0`.
 - Rebuild the tracked offline launcher with `powershell -ExecutionPolicy Bypass -File scripts/build_offline_launcher.ps1 -Publish` on Windows x64. See `docs/offline-launcher-build.md`.
 
-There is no CI, pre-commit, or formatter config. Run the two checks above before finishing.
+CI (`.github/workflows/ci.yml`) runs ruff, `bash -n` + ShellCheck on every shipped `.sh`, and the full suite on Linux (Python 3.11/3.12 — the 3.12 job also measures coverage and enforces the `fail_under` gate in `pyproject.toml`) plus a Windows 3.12 job for the PyQt5/offline-launcher paths. There is still no pre-commit or formatter config. Run the two checks above locally before finishing; CI is the safety net, not the workflow. To measure coverage locally mirror the 3.12 job: `COVERAGE_PROCESS_START=$PWD/pyproject.toml coverage run -m pytest -q && coverage combine && coverage report` (`tests/conftest.py` saves the main process's data before its hard exit).
 
 ## Releases
 

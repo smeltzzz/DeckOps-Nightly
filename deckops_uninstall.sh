@@ -1,4 +1,8 @@
 #!/bin/bash
+# shellcheck disable=SC2034
+# The identity fallbacks below mirror deckops_identity.sh (the sync is
+# test-enforced) and are read after that file is sourced, so they look
+# unused to a per-file ShellCheck run.
 # deckops_uninstall.sh
 
 RED='\033[0;31m'

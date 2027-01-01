@@ -22,3 +22,15 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Names re-exported for other modules and tests.
 "src/ui_constants.py" = ["F401"]
+
+[tool.coverage.run]
+source = ["src"]
+
+[tool.coverage.report]
+show_missing = true
+# Baseline measured when coverage was plumbed into CI: 72% total over src/
+# (Linux, PyQt5+PyQt6 installed). The gate sits below that to absorb
+# environment variance (e.g. a missing Qt flavour skips its tests).
+# Raise this as coverage improves; if a run drops below it, check the report
+# before lowering the gate.
+fail_under = 65

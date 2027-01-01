@@ -98,7 +98,8 @@ unsafe_server_state && { echo "Refusing redirected LAN server state"; exit 1; }
 if ! IFS=$'\037' read -r SLR MOUNTS < <(timeout 60 env -u LD_PRELOAD -u LD_LIBRARY_PATH -u PYTHONHOME -u PYTHONPATH \
   "$PROJECT_ROOT/.venv/bin/python3" "$PROJECT_ROOT/src/prelaunch.py" lan "$MODE"); then
   echo "Offline prelaunch gave no runtime settings; using existing offline files and host Proton"
-  SLR= MOUNTS=
+  SLR=
+  MOUNTS=
 fi
 echo "runtime: ${SLR:-none, running on the host}  mounts: ${MOUNTS:-none}"
 [ -d "$CL" ] && { [ -z "$PORT" ] || [ -d "$SV" ]; } || { echo "Offline folders missing, add Offline Mode again in DeckOps"; exit 1; }
